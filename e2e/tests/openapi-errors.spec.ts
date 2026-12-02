@@ -161,7 +161,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
         expect(error.response?.message).toBe(openapiMemoryMessage);
         expect(error.response?.recovery).toEqual(openapiMemoryRecovery);
         expect(siteless(error.message)).toBe(
-          `${app.slug}.queries.fail: BuildMemoryExceeded (HTTP 422): ${openapiMemoryMessage} Recovery: ${openapiMemoryRecovery.action} Retryable (unchanged call): no.`,
+          `${app.slug}.failures.fail: BuildMemoryExceeded (HTTP 422): ${openapiMemoryMessage} Recovery: ${openapiMemoryRecovery.action} Retryable (unchanged call): no.`,
         );
         expect(error.response?.retryable).toBe(false);
         expect(JSON.stringify(known)).not.toContain(openapiSecretMarker);
@@ -201,7 +201,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
           conflict.structuredContent,
         )).execution.error;
         expect(siteless(conflictError.message)).toBe(
-          `${app.slug}.queries.fail: Conflict (HTTP 422): Read the current revision before saving again. Recovery: ${openapiConflictRecovery.action} Retryable (unchanged call): no.`,
+          `${app.slug}.failures.fail: Conflict (HTTP 422): Read the current revision before saving again. Recovery: ${openapiConflictRecovery.action} Retryable (unchanged call): no.`,
         );
         expect(conflictError.message).toMatch(/ Phase: call\. Reference: [0-9a-f]{32}\.$/u);
         expect(conflict.structuredContent).toMatchObject({
@@ -246,13 +246,13 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
           denied403.structuredContent,
         )).execution.error;
         expect(siteless(deniedError.message)).toBe(
-          `${app.slug}.queries.fail: ExportDenied (HTTP 403): ${openapiDeniedMessage} Recovery: ${declaredRecovery("ExportDenied", 403).action} Retryable (unchanged call): no.`,
+          `${app.slug}.failures.fail: ExportDenied (HTTP 403): ${openapiDeniedMessage} Recovery: ${declaredRecovery("ExportDenied", 403).action} Retryable (unchanged call): no.`,
         );
         expect(deniedError.response).toEqual({
           code: "ExportDenied",
           status: 403,
           message: openapiDeniedMessage,
-          operation: `${app.slug}.queries.fail`,
+          operation: `${app.slug}.failures.fail`,
           recovery: declaredRecovery("ExportDenied", 403),
           retryable: false,
         });
@@ -300,7 +300,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
           invalidInput.structuredContent,
         )).execution.error;
         expect(siteless(inputError.message)).toBe(
-          "InputInvalid (HTTP 422): Input failed validation: input.query.mode: Expected string Recovery: Change the input to the shape each problem expects, then call the tool again. Retryable (unchanged call): no.",
+          `${app.slug}.failures.fail: InputInvalid (HTTP 422): Input failed validation: input.query.mode: Expected string Recovery: Change the input to the shape each problem expects, then call the tool again. Retryable (unchanged call): no.`,
         );
         expect(inputError.response).toMatchObject({ code: "InputInvalid", status: 422 });
         expect(JSON.stringify(invalidInput)).not.toContain(openapiSecretMarker);
@@ -325,7 +325,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
           invalidBody.structuredContent,
         )).execution.error;
         expect(siteless(bodyError.message)).toBe(
-          `InputInvalid (HTTP 422): Input failed validation: input: Expected object {path, cookie?, body, contentType?} or object {path, cookie?, body, contentType}, told apart by contentType. Closest is alternative 1, whose problems follow; input.body.ids: Expected array Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
+          `${app.slug}.wire.postWire: InputInvalid (HTTP 422): Input failed validation: input: Expected object {path, cookie?, body, contentType?} or object {path, cookie?, body, contentType}, told apart by contentType. Closest is alternative 1, whose problems follow; input.body.ids: Expected array Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
         );
         expect(JSON.stringify(invalidBody)).not.toContain(openapiSecretMarker);
         expect(bodyError.message).not.toContain("application/");
@@ -347,7 +347,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
         const petError = (yield* Schema.decodeUnknownEffect(Failure)(invalidPet.structuredContent))
           .execution.error;
         expect(siteless(petError.message)).toBe(
-          `InputInvalid (HTTP 422): Input failed validation: input.body: Expected object {petType, meow, ...} or object {petType, bark, ...}, told apart by petType. Closest is alternative 2, whose problems follow; input.body.bark: Missing key. Expected boolean Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
+          `${app.slug}.pets.adopt: InputInvalid (HTTP 422): Input failed validation: input.body: Expected object {petType, meow, ...} or object {petType, bark, ...}, told apart by petType. Closest is alternative 2, whose problems follow; input.body.bark: Missing key. Expected boolean Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
         );
         expect(petError.message.toLowerCase()).not.toContain("dog");
         const caught = yield* client.use(
@@ -528,8 +528,9 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
                 ),
               },
             });
+            expect(failure.message.startsWith(`${app.slug}.failures.fail: `)).toBe(true);
             expect(failure.message).toMatch(
-              /^ToolCallFailed \(HTTP 502\): The app's API call failed: GET \/failure responded with HTTP \d+ \((application\/json|text\/html)(, \d+ bytes)?\), which matches no error with a message in the API's OpenAPI document\./,
+              /: ToolCallFailed \(HTTP 502\): The app's API call failed: GET \/failure responded with HTTP \d+ \((application\/json|text\/html)(, \d+ bytes)?\), which matches no error with a message in the API's OpenAPI document\./,
             );
             expect(failure.message).toContain(
               "Recovery: Read the reported error and check the corresponding request or configuration. Retryable (unchanged call): no.",
@@ -558,7 +559,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
               .message,
           ),
         ).toBe(
-          `ToolCallFailed (HTTP 502): The app's API call failed: GET /items/{item} responded with HTTP 404 (text/plain, ${openapiSecretMarker.length} bytes), which matches no error with a message in the API's OpenAPI document. Recovery: Read the reported error and check the corresponding request or configuration. Retryable (unchanged call): no.`,
+          `${app.slug}.items.getItem: ToolCallFailed (HTTP 502): The app's API call failed: GET /items/{item} responded with HTTP 404 (text/plain, ${openapiSecretMarker.length} bytes), which matches no error with a message in the API's OpenAPI document. Recovery: Read the reported error and check the corresponding request or configuration. Retryable (unchanged call): no.`,
         );
         expect(JSON.stringify(missing)).not.toContain(openapiSecretMarker);
         const records = `tools[${JSON.stringify(app.slug)}].records`;
@@ -590,7 +591,7 @@ layer(HostedLive, { excludeTestServices: true })("OpenAPI errors", (it) => {
           "For a call that only reads, the advice for this failure is: “Wait at least 30 seconds before trying again, at most twice.",
         );
         expect(siteless(write.message)).toBe(
-          `AppProviderFailed (HTTP 502): ${write.response?.message} Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
+          `${app.slug}.records.createRecord: AppProviderFailed (HTTP 502): ${write.response?.message} Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
         );
         expect(JSON.stringify(created)).not.toContain(openapiSecretMarker);
         const writeOverHttp = yield* api.request(
@@ -769,7 +770,7 @@ export default defineApp({}, async () => {
           ),
         );
         expect(siteless(conflict.message)).toBe(
-          `StoreConflict (HTTP 409): ${openapiConflictMessage} Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
+          `${app.slug}.records.createRecords: StoreConflict (HTTP 409): ${openapiConflictMessage} Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
         );
         const caught = yield* execute(
           "Read the declared conflict from a caught error",
@@ -797,7 +798,7 @@ export default defineApp({}, async () => {
           "An API the app calls returned an error its OpenAPI document declares (InvalidRecord, HTTP 422).",
         );
         expect(siteless(invalid.message)).toBe(
-          `InvalidRecord (HTTP 422): Record names must not be empty. Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
+          `${app.slug}.records.createRecords: InvalidRecord (HTTP 422): Record names must not be empty. Recovery: ${unknownOutcomeAction} Retryable (unchanged call): no.`,
         );
 
         const overHttp = yield* api.request(

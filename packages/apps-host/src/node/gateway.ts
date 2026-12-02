@@ -502,6 +502,7 @@ export const appsHostBackend = <E extends Error>(
       });
     });
   const lostQuestions = new Map<string, StoredQuestion | undefined>();
+  const searchedCatalogs = new Map<string, ReadonlyArray<McpTool>>();
   const backend = withRequestDeployments(given, ownLooked);
   const active = (app: string) =>
     Effect.flatMap(lookups, (looked) =>
@@ -1394,31 +1395,39 @@ export const appsHostBackend = <E extends Error>(
           ),
         })),
       ),
-    listTools: (input) =>
+    listTools: (input, options) =>
       Effect.gen(function* () {
         const known = yield* active(input.app);
         if (known === undefined) return yield* new StorageError();
         if (input.version !== undefined && input.version !== known.id)
           return yield* new VersionNotFound({ app: input.app, version: input.version });
-        const deployment = yield* freshened(input.app, "5 seconds");
+        const names = options?.tools === undefined ? undefined : new Set<string>(options.tools);
+        const searched = names === undefined ? undefined : searchedCatalogs.get(known.id);
+        const deployment =
+          searched === undefined ? yield* freshened(input.app, "5 seconds") : known;
         if (deployment === undefined) return yield* new StorageError();
         if (input.version !== undefined && input.version !== deployment.id)
           return yield* new VersionNotFound({ app: input.app, version: input.version });
         if (deployment.deploying) return yield* notServingFailure(deployment, deployingState);
         if (deployment.needs_setup !== null)
           return yield* notServingFailure(deployment, deployment.needs_setup);
-        const { tools } = yield* toolsFor(deployment).pipe(
-          Effect.catch((error) =>
-            error instanceof MemberListTooLarge ||
-            (deployment.per_member && error instanceof ListingFailed)
-              ? Effect.succeed({ tools: [] as ReadonlyArray<McpTool> })
-              : Effect.fail(error),
-          ),
-        );
+        const tools =
+          searched ??
+          (yield* toolsFor(deployment).pipe(
+            Effect.map(({ tools }) => tools),
+            Effect.catch((error) =>
+              error instanceof MemberListTooLarge ||
+              (deployment.per_member && error instanceof ListingFailed)
+                ? Effect.succeed([] as ReadonlyArray<McpTool>)
+                : Effect.fail(error),
+            ),
+          ));
         return {
           version: VersionId.make(deployment.id),
           accounts: noAccounts,
-          items: tools.map((tool) => toolOf(deployment, tool)),
+          items: tools
+            .filter((tool) => names === undefined || names.has(tool.name))
+            .map((tool) => toolOf(deployment, tool)),
           routers: [],
         };
       }),
@@ -1445,6 +1454,7 @@ export const appsHostBackend = <E extends Error>(
             ),
           ),
         );
+        searchedCatalogs.set(deployment.id, listed.tools);
         return {
           appHost: true as const,
           listing: listed.listing,

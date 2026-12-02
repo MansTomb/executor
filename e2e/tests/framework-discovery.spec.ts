@@ -241,7 +241,7 @@ return { found, described: await tools.search.describe({ paths: found.items.map(
         const intro = yield* Schema.decodeUnknownEffect(Document)(entry.structuredContent);
         expect(intro.content).toContain("`code-mode`");
         expect(intro.content).toContain("`app-authoring`");
-        expect(intro.content).toMatch(/see images\b[^.]*\bhear audio\b/);
+        expect(intro.content).toContain("for images, audio and files tools return");
         const codeMode = yield* client.use("Follow the intro to media guidance", (client, signal) =>
           client.callTool(
             { name: "skills", arguments: { app: "executor", name: "code-mode" } },
