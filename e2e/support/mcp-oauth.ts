@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { expect } from "@effect/vitest";
 import { Context, Deferred, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { Api, body } from "./api.ts";
+import { Api, body, type Session } from "./api.ts";
 import { Actors } from "./actors.ts";
 import { Browser } from "./browser.ts";
 import { Evidence } from "./evidence.ts";
@@ -358,18 +358,25 @@ const make = Effect.gen(function* () {
       Effect.mapError(() => new OAuthFailed({ operation: "resource discovery", status: 0 })),
     );
   const authorizeClient = <E = never, R = never>(
-    kind: "mcp" | "api",
+    kind: "mcp" | "api" | "desktop",
     connection?: string,
     resourceParameter: "sent" | "omitted" = "sent",
     client: ClientOptions = e2eClient,
     resourceOrigin: string = origin,
     review?: Effect.Effect<void, E, R>,
+    app?: string,
+    actor: Session = actors.owner,
   ) =>
     Effect.gen(function* () {
-      const query = connection === undefined ? "" : `?connection=${encodeURIComponent(connection)}`;
-      const resourceUrl = `${resourceOrigin}/${kind}${query}`;
+      const query =
+        connection === undefined || app !== undefined
+          ? ""
+          : `?connection=${encodeURIComponent(connection)}`;
+      const resourcePath =
+        app !== undefined ? `mcp/apps/${app}` : kind === "desktop" ? "api/desktop" : kind;
+      const resourceUrl = `${resourceOrigin}/${resourcePath}${query}`;
       yield* browser.omitNetworkTrace;
-      const discoveryPath = `/.well-known/oauth-protected-resource/${kind}${query}`;
+      const discoveryPath = `/.well-known/oauth-protected-resource/${resourcePath}${query}`;
       const resource = yield* discoverAt(resourceOrigin, discoveryPath);
       yield* ok("resource discovery", resource.status);
       const metadata = yield* body(
@@ -426,16 +433,13 @@ const make = Effect.gen(function* () {
       );
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
-          const response = yield* api.request(actors.owner, "GET", "/api/auth/oauth2/get-consents");
+          const response = yield* api.request(actor, "GET", "/api/auth/oauth2/get-consents");
           yield* ok("read cleanup consents", response.status);
           const grants = yield* body(Consents, response);
           for (const grant of grants.filter((item) => item.clientId === clientId)) {
-            const deleted = yield* api.request(
-              actors.owner,
-              "POST",
-              "/api/auth/oauth2/delete-consent",
-              { id: grant.id },
-            );
+            const deleted = yield* api.request(actor, "POST", "/api/auth/oauth2/delete-consent", {
+              id: grant.id,
+            });
             yield* ok("consent cleanup", deleted.status);
           }
           yield* evidence.json("oauth-cleanup.json", {
@@ -446,7 +450,7 @@ const make = Effect.gen(function* () {
           });
         }).pipe(Effect.orDie),
       );
-      const scope = `${kind === "mcp" ? "mcp" : "executor"}${client.offlineAccess ? " offline_access" : ""}`;
+      const scope = `${kind === "api" ? "executor" : kind}${client.offlineAccess ? " offline_access" : ""}`;
       const resourceField: Record<string, string> =
         resourceParameter === "sent" ? { resource: resourceUrl } : {};
       const authorization = new URL(endpoints.authorization_endpoint);
@@ -470,7 +474,7 @@ const make = Effect.gen(function* () {
         return outcome.waitFor({ state: "visible" }).then(() => outcome.innerText());
       });
       expect(shown).toBe(client.name);
-      const organizations = yield* api.request(actors.owner, "GET", "/api/auth/organization/list");
+      const organizations = yield* api.request(actor, "GET", "/api/auth/organization/list");
       yield* ok("read organizations", organizations.status);
       const visible = yield* body(
         Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
@@ -491,10 +495,18 @@ const make = Effect.gen(function* () {
           yield* browser.use("Consent states the requested access", (page) =>
             consentValue(page, "Access"),
           ),
-        ).toBe(kind === "api" ? "Executor API" : "All apps");
+        ).toBe(
+          app !== undefined
+            ? `The app ${app}'s own MCP server`
+            : kind === "api"
+              ? "Executor API"
+              : kind === "desktop"
+                ? "Your Executor account"
+                : "All apps",
+        );
       } else {
         const listed = yield* api.request(
-          actors.owner,
+          actor,
           "GET",
           `/api/organizations/${actors.organization.id}/mcp-connections`,
         );
@@ -510,7 +522,7 @@ const make = Effect.gen(function* () {
         );
         expect(shown).toEqual([organization.name, named.name]);
       }
-      if (review === undefined && kind === "mcp")
+      if (review === undefined && kind === "mcp" && app === undefined)
         yield* browser.use("Answer approvals through the agent", (page) =>
           chooseConsent(page, "Approvals", "Through your agent"),
         );
@@ -536,10 +548,10 @@ const make = Effect.gen(function* () {
         ...resourceField,
       });
       yield* ok("code exchange", exchanged.status);
-      const consents = yield* api.request(actors.owner, "GET", "/api/auth/oauth2/get-consents");
+      const consents = yield* api.request(actor, "GET", "/api/auth/oauth2/get-consents");
       yield* ok("read consent", consents.status);
       const consentRows = yield* body(Consents, consents);
-      const listed = yield* api.request(actors.owner, "GET", "/api/auth/mcp/grants");
+      const listed = yield* api.request(actor, "GET", "/api/auth/mcp/grants");
       yield* ok("read grants", listed.status);
       const grants = yield* body(Grants, listed);
       const grant = grants.find(
@@ -584,14 +596,25 @@ const make = Effect.gen(function* () {
       ),
     );
   const authorize = <E = never, R = never>(
-    kind: "mcp" | "api",
+    kind: "mcp" | "api" | "desktop",
     connection?: string,
     resourceParameter: "sent" | "omitted" = "sent",
     client: ClientOptions = e2eClient,
     resourceOrigin: string = origin,
     review?: Effect.Effect<void, E, R>,
+    app?: string,
+    actor?: Session,
   ) =>
-    authorizeClient(kind, connection, resourceParameter, client, resourceOrigin, review).pipe(
+    authorizeClient(
+      kind,
+      connection,
+      resourceParameter,
+      client,
+      resourceOrigin,
+      review,
+      app,
+      actor,
+    ).pipe(
       Effect.flatMap(({ authorized, exchanged }) =>
         tokensOf(Tokens, exchanged).pipe(
           Effect.map((tokens): Grant => ({ ...authorized, tokens })),
@@ -601,8 +624,17 @@ const make = Effect.gen(function* () {
   return {
     authorize: authorize("mcp"),
     authorizeApi: authorize("api"),
+    authorizeDesktop: authorize("desktop", undefined, "sent", {
+      name: "Executor desktop",
+      offlineAccess: true,
+    }),
     authorizeWithoutResource: authorize("mcp", undefined, "omitted"),
     authorizeConnection: (connection: string) => authorize("mcp", connection),
+    authorizeApp: <E = never, R = never>(
+      app: string,
+      review?: Effect.Effect<void, E, R>,
+      actor?: Session,
+    ) => authorize("mcp", undefined, "sent", e2eClient, origin, review, app, actor),
     authorizeReviewing: <E, R>(review: Effect.Effect<void, E, R>, connection?: string) =>
       authorize("mcp", connection, "sent", e2eClient, origin, review),
     authorizeAt: (kind: "mcp" | "api", resourceOrigin: string) =>

@@ -1,5 +1,5 @@
 import { isToolSelectionSubset } from "@executor-js/authorization";
-import type { BetterAuthPlugin, GenericEndpointContext } from "@better-auth/core";
+import type { AuthContext, BetterAuthPlugin, GenericEndpointContext } from "@better-auth/core";
 import { defineRequestState } from "@better-auth/core/context";
 import {
   oauthProvider,
@@ -28,8 +28,11 @@ import {
   GrantSettings,
   GrantTarget,
   defaultResource,
+  grantScope,
   grantSettingsHeader,
   grantTarget,
+  appMcpOAuthResources,
+  type McpApp,
   mcpOAuthResources,
   OAuthResourceProvisioningFailed,
   recordedTarget,
@@ -93,7 +96,7 @@ const AuthorizeRequest = Schema.StructWithRest(
   }),
   [Schema.Record(Schema.String, Schema.Unknown)],
 );
-const selected = defineRequestState<{ userId: string; id: GrantId } | null>(() => null);
+export const consentGrant = defineRequestState<{ userId: string; id: GrantId } | null>(() => null);
 interface AuthEndpoint {
   readonly path?: string;
   readonly options?: {
@@ -118,6 +121,11 @@ const loopback = (value: string) => {
   }
 };
 
+const desktopLoopback = (value: string) => {
+  const url = URL.parse(value);
+  return url !== null && url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname);
+};
+
 const redirectIdentity = (value: string) => {
   if (!loopback(value)) return value;
   const url = new URL(value);
@@ -131,7 +139,7 @@ export type RefreshRejection = Parameters<
 export interface CreatedGrant {
   readonly userId: string;
   readonly clientId: string;
-  readonly kind: "mcp" | "api";
+  readonly kind: GrantTarget["kind"];
   readonly organization: string;
 }
 const resolveBinding = (
@@ -182,6 +190,12 @@ export interface GrantOAuthOptions {
    * Only hosts that serve that page and a signed-in browser session enable it.
    */
   readonly deviceAuthorization: boolean;
+  readonly appResource?:
+    | ((
+        app: McpApp,
+        caller: string | undefined,
+      ) => Promise<{ readonly anywhere: boolean; readonly toCaller: boolean }>)
+    | undefined;
 }
 const accessTokenSeconds = 3600;
 const refreshTokenSeconds = 30 * 24 * 3600;
@@ -214,6 +228,39 @@ const GrantPage = Schema.Struct({
   grants: Schema.Array(Schema.Struct({ id: GrantId, userId: Schema.NonEmptyString })),
 });
 const grantBatch = 200;
+const grantSessionPrefix = "executor-grant-session:v1:";
+const grantSessionBatch = 100;
+const GrantSessionRecords = Schema.Array(Schema.Struct({ identifier: Schema.String }));
+const GrantSessionRecord = Schema.Struct({ value: GrantId });
+const BoundGrant = Schema.Struct({ resource: Schema.NonEmptyString, revoked: Schema.Boolean });
+
+export const sessionGrantResource = (
+  adapter: Pick<AuthContext["adapter"], "findOne">,
+  session: string,
+) =>
+  Effect.gen(function* () {
+    const bound = yield* authCall(() =>
+      adapter.findOne({
+        model: "verification",
+        where: [{ field: "identifier", value: `${grantSessionPrefix}${session}` }],
+      }),
+    );
+    if (bound === null) return Option.none<string>();
+    const record = yield* Schema.decodeUnknownEffect(GrantSessionRecord)(bound).pipe(
+      Effect.mapError(() => new APIError("SERVICE_UNAVAILABLE")),
+    );
+    const grant = yield* authCall(() =>
+      adapter.findOne({ model: "mcpGrant", where: [{ field: "id", value: record.value }] }),
+    );
+    if (grant === null) return yield* Effect.fail(new APIError("UNAUTHORIZED"));
+    const row = yield* Schema.decodeUnknownEffect(BoundGrant)(grant).pipe(
+      Effect.mapError(() => new APIError("SERVICE_UNAVAILABLE")),
+    );
+    if (row.revoked) return yield* Effect.fail(new APIError("UNAUTHORIZED"));
+    return Option.some(row.resource);
+  });
+const SessionToken = Schema.Struct({ token: Schema.String });
+const SlidSession = Schema.Struct({ id: Schema.String, expiresAt: Schema.Date });
 export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
   const { origin, resourceOrigins } = settings;
   const options = {
@@ -255,11 +302,11 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
     postLogin: {
       page: "/mcp/authorize",
       shouldRedirect: () =>
-        runAuth(authCall(() => selected.get()).pipe(Effect.map((s) => s === null))),
+        runAuth(authCall(() => consentGrant.get()).pipe(Effect.map((s) => s === null))),
       consentReferenceId: ({ user }) =>
         runAuth(
           Effect.gen(function* () {
-            const s = yield* authCall(() => selected.get());
+            const s = yield* authCall(() => consentGrant.get());
             if (s === null || s.userId !== user.id)
               return yield* Effect.fail(new APIError("FORBIDDEN"));
             return s.id;
@@ -274,6 +321,70 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
       ...options,
       resources: mcpOAuthResources(resourceOrigins.mcp, connection),
     });
+  const seedAppResource = async (
+    context: AuthContext,
+    resource: unknown,
+    caller: string | undefined,
+  ): Promise<
+    | { readonly hidden: ReadonlySet<string> }
+    | { readonly shown: ReadonlyArray<ReturnType<typeof appMcpOAuthResources>[number]> }
+    | undefined
+  > => {
+    if (typeof resource !== "string") return undefined;
+    const target = grantTarget(resourceOrigins, [resource]);
+    if (target?.kind !== "mcp" || target.app === undefined) return undefined;
+    const resources = appMcpOAuthResources(resourceOrigins.mcp, target.app);
+    const served =
+      settings.appResource === undefined
+        ? { anywhere: false, toCaller: false }
+        : await settings.appResource(target.app, caller);
+    if (served.toCaller) await seedOAuthResources(context, { ...options, resources });
+    await context.adapter.updateMany({
+      model: "oauthResource",
+      where: [
+        {
+          field: "identifier",
+          operator: "in",
+          value: resources.map((item) => item.identifier),
+        },
+      ],
+      update: { disabled: !served.anywhere },
+    });
+    if (settings.appResource === undefined) return undefined;
+    if (caller === undefined) return { shown: resources };
+    return served.toCaller
+      ? undefined
+      : { hidden: new Set(resources.map((item) => item.identifier)) };
+  };
+  const scopedAdapter = (
+    context: AuthContext,
+    decision: NonNullable<Awaited<ReturnType<typeof seedAppResource>>>,
+  ) => {
+    const adapter = context.adapter;
+    const identifierOf = (where: unknown) =>
+      Array.isArray(where)
+        ? (where as ReadonlyArray<{ readonly field?: unknown; readonly value?: unknown }>).find(
+            (clause) => clause.field === "identifier",
+          )?.value
+        : undefined;
+    return {
+      ...adapter,
+      findOne: (async (input: { readonly model: string; readonly where?: unknown }) => {
+        const identifier = identifierOf(input.where);
+        if (input.model === "oauthResource" && typeof identifier === "string") {
+          if ("hidden" in decision && decision.hidden.has(identifier)) return null;
+          if ("shown" in decision) {
+            const shown = decision.shown.find((item) => item.identifier === identifier);
+            if (shown !== undefined) {
+              const stored = await adapter.findOne(input as Parameters<typeof adapter.findOne>[0]);
+              return stored ?? { id: identifier, ...shown, disabled: false };
+            }
+          }
+        }
+        return adapter.findOne(input as Parameters<typeof adapter.findOne>[0]);
+      }) as typeof adapter.findOne,
+    };
+  };
   const get = (context: GenericEndpointContext, id: GrantId) =>
     authCall(() =>
       context.context.adapter.findOne({ model: "mcpGrant", where: [{ field: "id", value: id }] }),
@@ -410,7 +521,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
             message: "Browser approval needs a grant whose approval mode is browser.",
           }),
         );
-  const access = (context: GenericEndpointContext, kind: "mcp" | "api") =>
+  const access = (context: GenericEndpointContext, kind: GrantTarget["kind"]) =>
     Effect.gen(function* () {
       const token = context.headers?.get("authorization")?.match(/^Bearer ([^\s]+)$/i)?.[1];
       if (token === undefined) return yield* Effect.fail(new APIError("UNAUTHORIZED"));
@@ -430,11 +541,57 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
         audiences.length !== 1 ||
         audiences[0] !== resource ||
         consented.kind !== kind ||
-        !claims.scope.split(" ").includes(kind === "api" ? "executor" : "mcp")
+        !claims.scope.split(" ").includes(grantScope(kind))
       )
         return yield* Effect.fail(new APIError("UNAUTHORIZED"));
       yield* settings.checkResource(context, row.userId, row.resource);
       return yield* project(context, row, target);
+    });
+  const grantSessions = (ctx: GenericEndpointContext, id: GrantId) =>
+    authCall(() =>
+      ctx.context.adapter.findMany({
+        model: "verification",
+        where: [
+          { field: "identifier", operator: "starts_with", value: grantSessionPrefix },
+          { field: "value", value: id },
+        ],
+        limit: grantSessionBatch,
+      }),
+    ).pipe(Effect.flatMap((rows) => parse(GrantSessionRecords, rows)));
+  const endSessions = (ctx: GenericEndpointContext, id: GrantId): Effect.Effect<void, APIError> =>
+    Effect.gen(function* () {
+      const records = yield* grantSessions(ctx, id);
+      if (records.length === 0) return;
+      const sessions = yield* authCall(() =>
+        ctx.context.adapter.findMany({
+          model: "session",
+          where: [
+            {
+              field: "id",
+              operator: "in",
+              value: records.map((record) => record.identifier.slice(grantSessionPrefix.length)),
+            },
+          ],
+          limit: grantSessionBatch,
+        }),
+      ).pipe(Effect.flatMap((rows) => parse(Schema.Array(SessionToken), rows)));
+      if (sessions.length > 0)
+        yield* authCall(() =>
+          ctx.context.internalAdapter.deleteSessions(sessions.map((session) => session.token)),
+        );
+      yield* authCall(() =>
+        ctx.context.adapter.deleteMany({
+          model: "verification",
+          where: [
+            {
+              field: "identifier",
+              operator: "in",
+              value: records.map((record) => record.identifier),
+            },
+          ],
+        }),
+      );
+      if (records.length === grantSessionBatch) yield* endSessions(ctx, id);
     });
   const revoke = (ctx: GenericEndpointContext, id: GrantId) =>
     Effect.gen(function* () {
@@ -449,6 +606,34 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
         yield* authCall(() =>
           ctx.context.adapter.deleteMany({ model, where: [{ field: "referenceId", value: id }] }),
         );
+      yield* endSessions(ctx, id);
+    });
+  const bindSession = (
+    ctx: GenericEndpointContext,
+    id: GrantId,
+    session: { readonly id: string; readonly expiresAt: Date },
+  ) =>
+    Effect.gen(function* () {
+      const now = new Date(yield* Clock.currentTimeMillis);
+      yield* authCall(() =>
+        ctx.context.adapter.create({
+          model: "verification",
+          data: {
+            identifier: `${grantSessionPrefix}${session.id}`,
+            value: id,
+            expiresAt: session.expiresAt,
+            createdAt: now,
+            updatedAt: now,
+          },
+        }),
+      );
+      yield* get(ctx, id).pipe(
+        Effect.catchIf(
+          (error) => error.status === "UNAUTHORIZED",
+          () =>
+            endSessions(ctx, id).pipe(Effect.andThen(Effect.fail(new APIError("UNAUTHORIZED")))),
+        ),
+      );
     });
   const revokeConnection = (ctx: GenericEndpointContext, row: typeof ConnectionRecord.Type) =>
     Effect.gen(function* () {
@@ -669,7 +854,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
         if (Option.isNone(consent)) return outcome("unreadable");
         const target = recordedTarget(row, consent.value.target);
         if (target === undefined) return outcome("unreadable");
-        if (target.kind === "api") return outcome("api");
+        if (target.kind !== "mcp") return outcome("api");
         if (!apply) return outcome("missing");
         const changed = yield* authCall(() =>
           ctx.context.adapter.update({
@@ -902,8 +1087,8 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
                   )
                 : undefined;
             const access: ConnectedAgentAccess =
-              target.kind === "api"
-                ? { kind: "api" }
+              target.kind !== "mcp"
+                ? { kind: target.kind }
                 : connection !== undefined
                   ? { kind: "connection", connection: connection.id, name: connection.name }
                   : policy?.kind === "tools"
@@ -944,6 +1129,27 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
             b.connectedAt.localeCompare(a.connectedAt),
         );
     });
+  const requireNativeClient = (ctx: GenericEndpointContext, clientId: string) =>
+    authCall(() =>
+      ctx.context.adapter.findOne({
+        model: "oauthClient",
+        where: [{ field: "clientId", value: clientId }],
+      }),
+    ).pipe(
+      Effect.flatMap((row) =>
+        parse(Schema.Struct({ redirectUris: Schema.Array(Schema.String) }), row),
+      ),
+      Effect.flatMap(({ redirectUris }) =>
+        redirectUris.length > 0 && redirectUris.every(desktopLoopback)
+          ? Effect.void
+          : Effect.fail(
+              new APIError("BAD_REQUEST", {
+                message:
+                  "Only an app on this computer can sign in to the Executor desktop. Every redirect it registers must be http://127.0.0.1 or http://[::1].",
+              }),
+            ),
+      ),
+    );
   const lookupBrowser = (ctx: GenericEndpointContext) =>
     Effect.gen(function* () {
       const userId = yield* browser(ctx);
@@ -969,12 +1175,37 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
         );
       const policyHeader = ctx.headers?.get("x-executor-grant") ?? undefined;
       const settingsHeader = ctx.headers?.get(grantSettingsHeader) ?? undefined;
-      if (named.kind === "api" && settingsHeader !== undefined)
+      if (named.kind !== "mcp" && settingsHeader !== undefined)
         return yield* Effect.fail(new APIError("BAD_REQUEST"));
+      if (named.kind === "desktop") yield* requireNativeClient(ctx, clientId);
+      const passThrough = named.kind === "mcp" ? named.app : undefined;
       const chosen =
         settingsHeader === undefined
           ? {}
           : yield* parse(Schema.fromJsonString(GrantSettings), settingsHeader);
+      if (
+        passThrough !== undefined &&
+        (chosen.access?.kind === "connection" || chosen.mode !== undefined)
+      )
+        return yield* Effect.fail(
+          new APIError("BAD_REQUEST", {
+            message: "An app's own MCP server takes no connection and no approval mode.",
+          }),
+        );
+      if (passThrough !== undefined) {
+        const appResource = settings.appResource;
+        const served =
+          appResource === undefined
+            ? undefined
+            : yield* authCall(() => appResource(passThrough, userId));
+        if (served?.toCaller !== true)
+          return yield* Effect.fail(
+            new APIError("BAD_REQUEST", {
+              error: "invalid_target",
+              error_description: "This app's MCP URL is not an Executor URL to authorize.",
+            }),
+          );
+      }
       const resource = resources[0];
       const legacy =
         resource === undefined ? undefined : legacyMcpTarget(resourceOrigins, resource)?.path;
@@ -998,7 +1229,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
           new APIError("BAD_REQUEST", { message: "This URL names its own toolkit." }),
         );
       const connectionId =
-        named.kind === "api"
+        named.kind !== "mcp"
           ? undefined
           : bound?.connection !== undefined
             ? bound.connection
@@ -1021,7 +1252,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
       if (connection !== undefined && policyHeader !== undefined)
         return yield* Effect.fail(new APIError("BAD_REQUEST"));
       const target: GrantTarget =
-        named.kind === "api"
+        named.kind !== "mcp" || passThrough !== undefined
           ? named
           : connection === undefined
             ? { kind: "mcp", mode: chosen.mode ?? named.mode }
@@ -1056,12 +1287,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
       const observe = settings.onGrantCreated;
       if (observe !== undefined)
         yield* Effect.tryPromise(() =>
-          observe({
-            userId,
-            clientId,
-            kind: target.kind === "mcp" ? "mcp" : "api",
-            organization,
-          }),
+          observe({ userId, clientId, kind: target.kind, organization }),
         ).pipe(
           Effect.catchCause((cause) => Effect.logWarning("Agent grant was not observed", cause)),
         );
@@ -1075,7 +1301,14 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
   const device = deviceAuthorizationPlugin({
     origin,
     provider: options,
-    accepts: (resource) => grantTarget(resourceOrigins, [resource]) !== undefined,
+    accepts: (resource) => {
+      const target = grantTarget(resourceOrigins, [resource]);
+      return (
+        target !== undefined &&
+        target.kind !== "desktop" &&
+        (target.kind !== "mcp" || target.app === undefined)
+      );
+    },
     session: browserSession,
     approve: (ctx, request) =>
       Effect.gen(function* () {
@@ -1101,6 +1334,42 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
   });
   const plugin = {
     id: "executor-grants",
+    init: (context: AuthContext) => ({
+      options: {
+        databaseHooks: {
+          session: {
+            update: {
+              after: (row: unknown) =>
+                runAuth(
+                  Effect.gen(function* () {
+                    const session = Schema.decodeUnknownOption(SlidSession)(row);
+                    if (Option.isNone(session)) return;
+                    yield* authCall(() =>
+                      context.adapter.updateMany({
+                        model: "verification",
+                        where: [
+                          {
+                            field: "identifier",
+                            value: `${grantSessionPrefix}${session.value.id}`,
+                          },
+                        ],
+                        update: { expiresAt: session.value.expiresAt },
+                      }),
+                    );
+                  }).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logError(
+                        "A session a grant signed in kept its old expiry; revoking the grant may leave it signed in after that expiry",
+                        cause,
+                      ),
+                    ),
+                  ),
+                ),
+            },
+          },
+        },
+      },
+    }),
     schema: {
       mcpGrant: {
         fields: {
@@ -1516,6 +1785,16 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
           handler: createAuthMiddleware(async (ctx) => {
             const post = ctx.method === "POST";
             const input = Schema.decodeUnknownOption(AuthorizeRequest)(post ? ctx.body : ctx.query);
+            if (Option.isSome(input) && input.value.resource !== undefined) {
+              const session = await getSessionFromCtx(ctx).catch(() => null);
+              const decision = await seedAppResource(
+                ctx.context,
+                input.value.resource,
+                session?.user.id,
+              );
+              if (decision !== undefined)
+                return { context: { context: { adapter: scopedAdapter(ctx.context, decision) } } };
+            }
             if (
               Option.isNone(input) ||
               input.value.resource !== undefined ||
@@ -1546,7 +1825,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
                 const query = new URLSearchParams(body.oauth_query);
                 const clientId = yield* parse(Schema.NonEmptyString, query.get("client_id"));
                 const grant = yield* createGrant(ctx, userId, clientId, query.getAll("resource"));
-                yield* authCall(() => selected.set({ userId, id: grant.id }));
+                yield* authCall(() => consentGrant.set({ userId, id: grant.id }));
               }),
             ),
           ),
@@ -1593,6 +1872,7 @@ export const grantOAuthPlugins = (settings: GrantOAuthOptions) => {
         catch: () => new OAuthResourceProvisioningFailed(),
       }),
     authenticate: access,
+    bindSession,
     lookupBrowser,
   };
 };

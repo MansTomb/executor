@@ -1,4 +1,5 @@
 import { CurrentPolicy } from "../contracts/authorization.ts";
+import { NewFormatReturnPath } from "@executor-js/apps-host/contracts/return-path";
 import { CurrentUsage, recordUsage } from "../contracts/product-analytics.ts";
 import { fullAuthority } from "@executor-js/authorization";
 import { GroupDatabase } from "../contracts/groups.ts";
@@ -19,6 +20,9 @@ import {
   type App,
   type VersionMetadata,
   requestRejections,
+  activeId,
+  isDeployed,
+  isNewFormat,
 } from "@executor-js/sdk/core";
 import {
   AppSignInCallback,
@@ -33,16 +37,29 @@ import {
 } from "apps/ui/auth";
 import {
   AppUiApi,
+  appIconRoute,
+  appMenuBarRoute,
+  appUiDocuments,
+  appUiIcon,
+  type AppUiDocument,
   UiVersionChanged,
   type UiOperation,
   UiFailed,
   UiForbidden,
   UiUnauthorized,
 } from "apps/ui/contracts";
-import { appAsset, appDocument, appFile, assetPath, storedAppFile } from "apps/ui/serving";
+import {
+  appAsset,
+  appDocument,
+  appFile,
+  appIcon,
+  assetPath,
+  storedAppFile,
+  appUiPages,
+} from "apps/ui/serving";
 import { receiveBrowserTelemetry } from "@executor-js/telemetry/http";
 import { currentTraceContext, recordRoute } from "@executor-js/telemetry";
-import { Clock, Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import { Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, Stream } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
@@ -60,6 +77,8 @@ import {
   OrganizationForbidden,
   organizationOwner,
   type OrganizationAccess,
+  type OrganizationId,
+  type OrganizationSlug,
 } from "../contracts/organization.ts";
 import { callerAccounts, stillLinked } from "./app-accounts.ts";
 import type { appAddresses } from "./app-addresses.ts";
@@ -93,12 +112,38 @@ const failure = (error: UiUnauthorized | UiForbidden | UiFailed) =>
 export const appSessionCookie = (origin: string) =>
   `${new URL(origin).protocol === "https:" ? "__Host-" : ""}executor_app`;
 
+export interface HostedUiPages {
+  readonly main: boolean;
+  readonly menuBar: boolean;
+  readonly icon: boolean;
+}
+
+export interface AppAddressRead {
+  readonly organization: { readonly id: OrganizationId; readonly slug: OrganizationSlug };
+  readonly app: App | undefined;
+}
+
+export const CurrentAppAddressReadForOneRequest = Context.Reference<AppAddressRead | undefined>(
+  "executor/hosted/CurrentAppAddressReadForOneRequest",
+  { defaultValue: () => undefined },
+);
+
+export interface HostedAppsHostUi {
+  readonly pages: <E, R>(
+    todays: (app: App) => Effect.Effect<HostedUiPages, E, R>,
+  ) => (app: App) => Effect.Effect<HostedUiPages, E, R>;
+  readonly icon: <E, R>(
+    todays: (app: App) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ) => (app: App) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>;
+}
+
 export const hostedAppUi = <R = never>(
   addresses: ReturnType<typeof appAddresses>,
   domainStatus: (
     team: Pick<AppUiTarget, "slug"> & { readonly id: AppUiTarget["organization"] },
   ) => Effect.Effect<"ready" | "pending" | "failed", UiFailed | AppUiAddressInvalid, R> = () =>
     Effect.succeed("ready"),
+  appsHost?: HostedAppsHostUi,
 ) => {
   const requestOrigin = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -114,15 +159,25 @@ export const hostedAppUi = <R = never>(
       return yield* refuse("origin_mismatch", new UiForbidden());
     return { request, host: host.value };
   });
+  const lookup = (host: Option.Option.Value<ReturnType<typeof addresses.fromHost>>) =>
+    Effect.gen(function* () {
+      const shared = yield* CurrentAppAddressReadForOneRequest;
+      if (shared !== undefined) return shared;
+      return yield* readAddress(host);
+    });
+  const readAddress = (host: Option.Option.Value<ReturnType<typeof addresses.fromHost>>) =>
+    Effect.gen(function* () {
+      const sessions = yield* HostedAppSessions;
+      const organization = yield* sessions.organization({ slug: host.slug });
+      const executor = yield* Effect.flatten(HostedExecutor).pipe(Effect.mapError(unavailable));
+      const matches = yield* executor.apps
+        .list({ owner: organizationOwner(organization.id), ...host.find })
+        .pipe(Effect.mapError(unavailable));
+      return { organization, app: matches[0] };
+    });
   const target = Effect.gen(function* () {
     const { request, host } = yield* requestOrigin;
-    const sessions = yield* HostedAppSessions;
-    const organization = yield* sessions.organization({ slug: host.slug });
-    const executor = yield* Effect.flatten(HostedExecutor).pipe(Effect.mapError(unavailable));
-    const matches = yield* executor.apps
-      .list({ owner: organizationOwner(organization.id), ...host.find })
-      .pipe(Effect.mapError(unavailable));
-    const app = matches[0];
+    const { organization, app } = yield* lookup(host);
     if (app === undefined) return yield* refuse("app_not_found", new UiForbidden());
     return {
       request,
@@ -132,7 +187,7 @@ export const hostedAppUi = <R = never>(
   });
   const readVersion = (app: App, requested?: VersionId) =>
     Effect.gen(function* () {
-      const id = requested ?? app.activeVersion;
+      const id = requested ?? activeId(app);
       if (id === null) return yield* unavailable();
       const executor = yield* Effect.flatten(HostedExecutor);
       return yield* executor.apps.version({
@@ -215,11 +270,11 @@ export const hostedAppUi = <R = never>(
     });
   const beginSignIn = (resolved: Effect.Success<typeof target>) =>
     Effect.gen(function* () {
-      if (resolved.app.activeVersion === null) return yield* unavailable();
+      if (!isDeployed(resolved.app)) return yield* unavailable();
       const url = new URL(resolved.request.url, resolved.target.origin);
-      const returnTo = yield* Schema.decodeUnknownEffect(AppReturnPath)(
-        url.pathname + url.search,
-      ).pipe(Effect.mapError(() => new UiForbidden()));
+      const returnTo = yield* Schema.decodeUnknownEffect(
+        isNewFormat(resolved.app) ? NewFormatReturnPath : AppReturnPath,
+      )(url.pathname + url.search).pipe(Effect.mapError(() => new UiForbidden()));
       const sessions = yield* HostedAppSessions;
       const attempt = yield* sessions.begin(resolved.target, returnTo);
       const login = new URL("/app-auth", addresses.dashboardOrigin);
@@ -256,7 +311,7 @@ export const hostedAppUi = <R = never>(
         Effect.provideService(CurrentUserId, principal.userId),
         Effect.mapError(() => new UiForbidden()),
       );
-      if (app.activeVersion === null) return yield* unavailable();
+      if (!isDeployed(app)) return yield* unavailable();
       const code = yield* sessions.grant(request, attempt, principal);
       return appSignInCallback(attempt.origin, request, Redacted.value(code));
     });
@@ -289,39 +344,80 @@ export const hostedAppUi = <R = never>(
       );
     });
   const dashboard = HttpApiBuilder.group(HostedAppUiApi, "appUi", (handlers) =>
-    handlers.handle("location", ({ params }) =>
-      Effect.gen(function* () {
-        const access = yield* CurrentOrganization;
-        yield* requireAppAccess(params.app, "use");
-        const executor = yield* Effect.flatten(HostedExecutor);
-        const app = yield* executor.apps.get({ owner: access.owner, app: params.app });
-        if (app.activeVersion === null) return yield* new AppNotDeployed({ app: app.id });
-        const version = yield* executor.apps.version({
-          owner: app.owner,
-          app: app.id,
-          version: app.activeVersion,
-          versionOwner: app.owner,
-        });
-        const page = yield* assets(version, "index.html").pipe(
-          Effect.mapError(() => new AppUiUnavailable()),
-        );
-        if (page === undefined)
-          return { status: "unavailable" as const, url: null, reason: "no_ui" as const };
-        if (!addresses.enabled)
-          return { status: "unavailable" as const, url: null, reason: "no_app_domain" as const };
-        const sessions = yield* HostedAppSessions;
-        const organization = yield* sessions
-          .organization({ id: access.organization })
-          .pipe(Effect.mapError(() => new AppUiUnavailable()));
-        const url = yield* addresses
-          .origin(app, organization.slug)
-          .pipe(Effect.catchTag("UiFailed", () => Effect.fail(new AppUiUnavailable())));
-        const status = yield* domainStatus(organization).pipe(
-          Effect.catchTag("UiFailed", () => Effect.fail(new AppUiUnavailable())),
-        );
-        return status === "ready" ? { status, url } : { status, url: null };
-      }),
-    ),
+    handlers
+      .handle("location", ({ params }) =>
+        Effect.gen(function* () {
+          const access = yield* CurrentOrganization;
+          yield* requireAppAccess(params.app, "use");
+          const executor = yield* Effect.flatten(HostedExecutor);
+          const app = yield* executor.apps.get({ owner: access.owner, app: params.app });
+          const active = activeId(app);
+          if (active === null) return yield* new AppNotDeployed({ app: app.id });
+          const todays = (found: App) =>
+            Effect.gen(function* () {
+              const version = yield* executor.apps.version({
+                owner: found.owner,
+                app: found.id,
+                version: active,
+                versionOwner: found.owner,
+              });
+              return yield* appUiPages((path) => assets(version, path)).pipe(
+                Effect.mapError(() => new AppUiUnavailable()),
+              );
+            });
+          const pages = yield* (appsHost === undefined ? todays : appsHost.pages(todays))(app);
+          if (!pages.main)
+            return { status: "unavailable" as const, url: null, reason: "no_ui" as const };
+          if (!addresses.enabled)
+            return { status: "unavailable" as const, url: null, reason: "no_app_domain" as const };
+          const sessions = yield* HostedAppSessions;
+          const organization = yield* sessions
+            .organization({ id: access.organization })
+            .pipe(Effect.mapError(() => new AppUiUnavailable()));
+          const url = yield* addresses
+            .origin(app, organization.slug)
+            .pipe(Effect.catchTag("UiFailed", () => Effect.fail(new AppUiUnavailable())));
+          const status = yield* domainStatus(organization).pipe(
+            Effect.catchTag("UiFailed", () => Effect.fail(new AppUiUnavailable())),
+          );
+          return status === "ready"
+            ? {
+                status,
+                url,
+                name: app.name,
+                icon: pages.icon,
+                menuBar: pages.menuBar,
+              }
+            : { status, url: null };
+        }),
+      )
+      .handle("icon", ({ params }) =>
+        Effect.gen(function* () {
+          const access = yield* CurrentOrganization;
+          yield* requireAppAccess(params.app, "use");
+          const executor = yield* Effect.flatten(HostedExecutor);
+          const app = yield* executor.apps.get({ owner: access.owner, app: params.app });
+          const active = activeId(app);
+          if (active === null)
+            return HttpServerResponse.empty({ status: 404, headers: appPrivateHeaders });
+          const todays = (found: App) =>
+            Effect.gen(function* () {
+              const version = yield* executor.apps.version({
+                owner: found.owner,
+                app: found.id,
+                version: active,
+                versionOwner: found.owner,
+              });
+              const drawing = yield* assets(version, appUiIcon.asset).pipe(
+                Effect.mapError(() => new AppUiUnavailable()),
+              );
+              return yield* appIcon(drawing, version.build).pipe(
+                Effect.mapError(() => new AppUiUnavailable()),
+              );
+            });
+          return yield* (appsHost === undefined ? todays : appsHost.icon(todays))(app);
+        }),
+      ),
   ).pipe(Layer.provide(requestRejections));
   const dataFailure = (error: unknown) =>
     Schema.is(OrganizationForbidden)(error)
@@ -340,7 +436,7 @@ export const hostedAppUi = <R = never>(
       const version = yield* Schema.decodeUnknownEffect(VersionId)(payload.version).pipe(
         Effect.mapError(unavailable),
       );
-      if (version !== current.app.activeVersion) return yield* new UiVersionChanged();
+      if (version !== activeId(current.app)) return yield* new UiVersionChanged();
       const accounts = yield* callerAccounts(current.app).pipe(
         Effect.provideService(CurrentOrganization, current.access),
         Effect.provideService(CurrentPolicy, fullAuthority),
@@ -413,13 +509,19 @@ export const hostedAppUi = <R = never>(
               Stream.provideService(GroupDatabase, groups),
               Stream.catch((error) =>
                 Stream.fromEffect(
-                  access.pipe(Effect.flatMap(() => Effect.fail(dataFailure(error)))),
+                  access.pipe(
+                    Effect.provideService(CurrentAppAddressReadForOneRequest, undefined),
+                    Effect.flatMap(() => Effect.fail(dataFailure(error))),
+                  ),
                 ),
               ),
               Stream.mapEffect((snapshot) =>
                 Effect.gen(function* () {
                   if (snapshot.revision > 0)
-                    yield* access.pipe(Effect.withSpan("app.ui.snapshot.authorize"));
+                    yield* access.pipe(
+                      Effect.provideService(CurrentAppAddressReadForOneRequest, undefined),
+                      Effect.withSpan("app.ui.snapshot.authorize"),
+                    );
                   return {
                     type: "snapshot" as const,
                     value: snapshot.value,
@@ -430,7 +532,12 @@ export const hostedAppUi = <R = never>(
             ),
             Stream.tick("5 seconds").pipe(
               Stream.drop(1),
-              Stream.mapEffect(() => access.pipe(Effect.withSpan("app.ui.heartbeat.authorize"))),
+              Stream.mapEffect(() =>
+                access.pipe(
+                  Effect.provideService(CurrentAppAddressReadForOneRequest, undefined),
+                  Effect.withSpan("app.ui.heartbeat.authorize"),
+                ),
+              ),
               Stream.map(() => ({ type: "heartbeat" as const })),
             ),
           );
@@ -461,14 +568,15 @@ export const hostedAppUi = <R = never>(
     const executor = yield* HostedExecutor;
     const groups = yield* GroupDatabase;
     const version = authorize.pipe(
-      Effect.map(({ app }) => app.activeVersion),
+      Effect.map(({ app }) => activeId(app)),
+      Effect.provideService(CurrentAppAddressReadForOneRequest, undefined),
       Effect.withSpan("app.ui.version.authorize"),
       Effect.provideService(HttpServerRequest.HttpServerRequest, request),
       Effect.provideService(HostedAppSessions, sessions),
       Effect.provideService(HostedExecutor, executor),
       Effect.provideService(GroupDatabase, groups),
     );
-    const stream = Stream.make(current.app.activeVersion).pipe(
+    const stream = Stream.make(activeId(current.app)).pipe(
       Stream.concat(
         Stream.tick("5 seconds").pipe(
           Stream.drop(1),
@@ -490,108 +598,122 @@ export const hostedAppUi = <R = never>(
       headers: { ...appPrivateHeaders, "x-accel-buffering": "no" },
     });
   }).pipe(htmlFailure);
-  const page = Effect.gen(function* () {
-    yield* recordRoute("/:page");
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const host = addresses.fromHost(request.headers.host);
-    if (Option.isSome(host) && anonymousNonNavigation(request, sessionCookie(host.value.origin)))
-      return yield* Effect.andThen(
-        recordCredential({ kind: "none" }),
-        refuse("missing", new UiForbidden()),
-      );
-    const resolved = yield* target;
-    const navigation =
-      request.method === "GET" &&
-      (request.headers["sec-fetch-mode"] === "navigate" ||
-        request.headers.accept?.includes("text/html"));
-    const authorized = yield* authorizeTarget(resolved).pipe(
-      Effect.map(Option.some),
-      Effect.catchTag("UiUnauthorized", (error) =>
-        navigation ? Effect.succeed(Option.none()) : Effect.fail(error),
-      ),
-    );
-    if (Option.isNone(authorized)) return yield* beginSignIn(resolved);
-    const current = authorized.value;
-    const version = yield* readVersion(current.app);
-    const file = yield* appFile({
-      origin: current.target.origin,
-      asset: (path) => assets(version, path),
-    });
-    if (Option.isSome(file)) return file.value;
-    const executor = yield* Effect.flatten(HostedExecutor).pipe(Effect.mapError(unavailable));
-    const asCaller = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(
-        Effect.provideService(CurrentOrganization, current.access),
-        Effect.provideService(CurrentPolicy, fullAuthority),
-        Effect.provideService(CurrentUserId, current.access.userId),
-      );
-    const fix = new URL(
-      `/org/${encodeURIComponent(current.target.slug)}/apps/${current.app.id}`,
-      addresses.dashboardOrigin,
-    );
-    fix.searchParams.set("view", "accounts");
-    const accountReads = Effect.gen(function* () {
-      const resolution = yield* callerAccounts(current.app).pipe(
-        asCaller,
-        Effect.map((accounts) => ({ kind: "resolved" as const, accounts })),
-        Effect.catchTag("AccountRequired", (error) =>
-          Effect.succeed({ kind: "missing" as const, slot: error.slot }),
-        ),
-        Effect.mapError((error) =>
-          Schema.is(OrganizationForbidden)(error) ? new UiForbidden() : unavailable(),
+  const render = (document: AppUiDocument) =>
+    Effect.gen(function* () {
+      yield* recordRoute(document === "main" ? "/:page" : appMenuBarRoute);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const host = addresses.fromHost(request.headers.host);
+      if (Option.isSome(host) && anonymousNonNavigation(request, sessionCookie(host.value.origin)))
+        return yield* Effect.andThen(
+          recordCredential({ kind: "none" }),
+          refuse("missing", new UiForbidden()),
+        );
+      const resolved = yield* target;
+      const navigation =
+        request.method === "GET" &&
+        (request.headers["sec-fetch-mode"] === "navigate" ||
+          request.headers.accept?.includes("text/html"));
+      const authorized = yield* authorizeTarget(resolved).pipe(
+        Effect.map(Option.some),
+        Effect.catchTag("UiUnauthorized", (error) =>
+          navigation ? Effect.succeed(Option.none()) : Effect.fail(error),
         ),
       );
-      if (resolution.kind === "missing") {
-        const requirement = current.app.requirements.accounts[resolution.slot];
-        if (requirement === undefined) return yield* unavailable();
-        return {
-          accounts: undefined,
-          notice: {
-            app: current.app.name,
-            problems: [{ provider: requirement.definition.name, reason: "missing" as const }],
-            fix: fix.href,
-          },
-        };
+      if (Option.isNone(authorized)) return yield* beginSignIn(resolved);
+      const current = authorized.value;
+      const version = yield* readVersion(current.app);
+      if (document === "main") {
+        const file = yield* appFile({
+          origin: current.target.origin,
+          asset: (path) => assets(version, path),
+        });
+        if (Option.isSome(file)) return file.value;
       }
-      const used = accountIds(resolution.accounts);
-      if (used.length === 0) return { accounts: resolution.accounts, notice: undefined };
-      const found = yield* Effect.forEach(used, (account) =>
-        Effect.all({
-          account: executor.accounts.get({ owner: current.access.owner, account }),
-          health: executor.accounts.health({
-            owner: current.access.owner,
-            account,
-            apps: [current.app.id],
-          }),
-        }).pipe(
-          Effect.map((entry) => [[account, entry] as const]),
-          Effect.catchTag("AccountNotFound", () => Effect.succeed([])),
-          Effect.mapError(unavailable),
-        ),
+      const page = appUiDocuments[document].asset;
+      const executor = yield* Effect.flatten(HostedExecutor).pipe(Effect.mapError(unavailable));
+      const asCaller = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(CurrentOrganization, current.access),
+          Effect.provideService(CurrentPolicy, fullAuthority),
+          Effect.provideService(CurrentUserId, current.access.userId),
+        );
+      const fix = new URL(
+        `/org/${encodeURIComponent(current.target.slug)}/apps/${current.app.id}`,
+        addresses.dashboardOrigin,
       );
-      const problems = accountProblems(current.app, resolution.accounts, new Map(found.flat()));
-      return {
-        accounts: resolution.accounts,
-        notice:
-          problems.length === 0 ? undefined : { app: current.app.name, problems, fix: fix.href },
-      };
-    });
-    const [{ accounts, notice }, index] = yield* Effect.all(
-      [accountReads, Effect.exit(assets(version, "index.html"))],
-      { concurrency: 2 },
-    );
-    const document = yield* appDocument({
-      accountIds: accounts?.user,
-      accounts: notice,
-      version: version.id,
-      asset: (path) => (path === "index.html" ? index : assets(version, path)),
-    });
-    yield* recordUsage("app_viewed", { app_id: current.app.id, version_id: version.id }).pipe(
-      Effect.provideService(CurrentUserId, current.access.userId),
-      Effect.provideService(CurrentOrganization, current.access),
-      Effect.provideService(CurrentUsage, { source: "app_ui" }),
-    );
-    return document;
+      fix.searchParams.set("view", "accounts");
+      const accountReads = Effect.gen(function* () {
+        const resolution = yield* callerAccounts(current.app).pipe(
+          asCaller,
+          Effect.map((accounts) => ({ kind: "resolved" as const, accounts })),
+          Effect.catchTag("AccountRequired", (error) =>
+            Effect.succeed({ kind: "missing" as const, slot: error.slot }),
+          ),
+          Effect.mapError((error) =>
+            Schema.is(OrganizationForbidden)(error) ? new UiForbidden() : unavailable(),
+          ),
+        );
+        if (resolution.kind === "missing") {
+          const requirement = current.app.requirements.accounts[resolution.slot];
+          if (requirement === undefined) return yield* unavailable();
+          return {
+            accounts: undefined,
+            notice: {
+              app: current.app.name,
+              problems: [{ provider: requirement.definition.name, reason: "missing" as const }],
+              fix: fix.href,
+            },
+          };
+        }
+        const used = accountIds(resolution.accounts);
+        if (used.length === 0) return { accounts: resolution.accounts, notice: undefined };
+        const found = yield* Effect.forEach(used, (account) =>
+          Effect.all({
+            account: executor.accounts.get({ owner: current.access.owner, account }),
+            health: executor.accounts.health({
+              owner: current.access.owner,
+              account,
+              apps: [current.app.id],
+            }),
+          }).pipe(
+            Effect.map((entry) => [[account, entry] as const]),
+            Effect.catchTag("AccountNotFound", () => Effect.succeed([])),
+            Effect.mapError(unavailable),
+          ),
+        );
+        const problems = accountProblems(current.app, resolution.accounts, new Map(found.flat()));
+        return {
+          accounts: resolution.accounts,
+          notice:
+            problems.length === 0 ? undefined : { app: current.app.name, problems, fix: fix.href },
+        };
+      });
+      const [{ accounts, notice }, index] = yield* Effect.all(
+        [accountReads, Effect.exit(assets(version, page))],
+        { concurrency: 2 },
+      );
+      const rendered = yield* appDocument({
+        document,
+        accountIds: accounts?.user,
+        accounts: notice,
+        version: version.id,
+        asset: (path) => (path === page ? index : assets(version, path)),
+      });
+      if (Exit.isSuccess(index) && index.value !== undefined)
+        yield* recordUsage("app_viewed", { app_id: current.app.id, version_id: version.id }).pipe(
+          Effect.provideService(CurrentUserId, current.access.userId),
+          Effect.provideService(CurrentOrganization, current.access),
+          Effect.provideService(CurrentUsage, { source: "app_ui" }),
+        );
+      return rendered;
+    }).pipe(htmlFailure);
+  const page = render("main");
+  const menuBar = render("menuBar");
+  const icon = Effect.gen(function* () {
+    yield* recordRoute(appIconRoute);
+    const current = yield* authorize;
+    const version = yield* readVersion(current.app);
+    return yield* appIcon(yield* assets(version, appUiIcon.asset), version.build);
   }).pipe(htmlFailure);
   const callback = Effect.gen(function* () {
     const resolved = yield* target;
@@ -661,15 +783,54 @@ export const hostedAppUi = <R = never>(
   );
   const telemetry = (signal: "traces" | "logs") =>
     authorize.pipe(
-      Effect.flatMap(({ app }) => receiveBrowserTelemetry(signal, app.activeVersion ?? undefined)),
+      Effect.flatMap(({ app }) => receiveBrowserTelemetry(signal, activeId(app) ?? undefined)),
       htmlFailure,
     );
+  const address = {
+    read: Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const host = addresses.fromHost(request.headers.host);
+      if (Option.isNone(host)) return undefined;
+      return yield* readAddress(host.value);
+    }).pipe(Effect.orElseSucceed((): AppAddressRead | undefined => undefined)),
+    app: Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const host = addresses.fromHost(request.headers.host);
+      if (Option.isNone(host)) return undefined;
+      const { app } = yield* lookup(host.value);
+      return app?.id;
+    }).pipe(Effect.orElseSucceed((): string | undefined => undefined)),
+    check: requestOrigin.pipe(Effect.asVoid, Effect.mapError(failure)),
+    caller: authorize.pipe(
+      Effect.map(({ access }) => ({
+        user: { id: access.userId },
+        organization: { id: access.organization },
+        role: access.role,
+      })),
+      Effect.catchTag("UiUnauthorized", () => Effect.succeed(undefined)),
+      Effect.mapError(failure),
+    ),
+    signIn: Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const navigation =
+        request.method === "GET" &&
+        (request.headers["sec-fetch-mode"] === "navigate" ||
+          request.headers.accept?.includes("text/html") === true);
+      if (!navigation) return failure(new UiUnauthorized());
+      return yield* Effect.flatMap(target, beginSignIn).pipe(
+        Effect.catch((error) => Effect.succeed(failure(error))),
+      );
+    }),
+  };
   return {
+    address,
     signIn,
     callback,
     dashboard,
     calls,
     page,
+    menuBar,
+    icon,
     asset,
     versions,
     originAccess,

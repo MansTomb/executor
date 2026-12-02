@@ -4,6 +4,7 @@ import { Effect, FileSystem, Path, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { collectorChanged, collectorInputs, collectorScenarios } from "../collector-inputs.ts";
+import { desktopServersChanged, desktopServersInputs } from "../desktop-servers-inputs.ts";
 import dockerReleaseConfig from "../docker-release.config.ts";
 import { lanesFor, releaseSources, releaseSuiteConfigs } from "../release-lanes.ts";
 import {
@@ -54,7 +55,7 @@ const jobs = [
   "cloud-feature-release-notes",
 ];
 const runnerOutputs = ["local-shards", "self-host-shards", "cloud-runners"];
-const laneOutputs = ["release-docker", "release-local"];
+const laneOutputs = ["release-docker", "release-local", "release-local-apps"];
 const cloudJobs = jobs.filter((job) => job.startsWith("cloud"));
 
 const shards = (outputs: Readonly<Record<string, string>>, job: string) =>
@@ -383,6 +384,8 @@ const startedBy = {
     "self-host-catalog",
     "cloud-runners",
     "release-local",
+    "release-local-apps",
+    "node-suites",
   ],
   "e2e-build": [
     "local-shards",
@@ -390,6 +393,7 @@ const startedBy = {
     "self-host-inventory",
     "self-host-catalog",
     "cloud-runners",
+    "node-suites",
   ],
   "e2e-local": ["local-shards"],
   "e2e-self-host": ["self-host-shards"],
@@ -398,6 +402,10 @@ const startedBy = {
   "release-docker": ["release-docker"],
   "release-local-cli": ["release-local"],
   "release-local-desktop": ["release-local"],
+  "release-local-apps": ["release-local-apps"],
+  "e2e-desktop-servers": ["desktop-servers"],
+  "e2e-page-builds": ["page-builds"],
+  "e2e-node-suites": ["node-suites"],
 } as const;
 type E2eJob = keyof typeof startedBy;
 const e2eJobs = Object.keys(startedBy) as ReadonlyArray<E2eJob>;
@@ -603,12 +611,17 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
           ...laneOutputs,
           "release-docker-engine",
           "collector",
+          "desktop-servers",
+          "page-builds",
+          "node-suites",
           "full",
           "draft",
           "gate",
         ].sort(),
       );
       expect(run.outputs).toMatchObject({ draft: "false", gate: "push" });
+      expect(run.outputs["page-builds"], "a full run proves the page-build sandbox").toBe("true");
+      expect(run.outputs["node-suites"], "a full run runs the node suites").toBe("true");
       for (const job of [...jobs, ...runnerOutputs]) expect(run.outputs[job], job).not.toBe("");
       for (const lane of [...laneOutputs, "release-docker-engine"])
         expect(run.outputs[lane], lane).toBe("");
@@ -634,7 +647,7 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
         for (const run of [main, all]) {
           expect(run.exitCode, run.log).toBe(0);
           for (const [job, target, names] of [
-            ["local", "local", ["1/3", "2/3", "3/3"]],
+            ["local", "local", ["1/4", "2/4", "3/4", "4/4"]],
             ["self-host", "self-host", Array.from({ length: 12 }, (_, index) => `${index + 1}/12`)],
           ] as const) {
             const parts = shards(run.outputs, job);
@@ -3671,6 +3684,45 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
   );
 
   it.effect(
+    "a pull request runs the new-format local scenarios against the installed CLI only when it changes the new format, its local wiring or scenarios, or the release packaging",
+    () =>
+      Effect.gen(function* () {
+        const sources = yield* releaseSources;
+        const selected = (compared: ReadonlyArray<string>) =>
+          lanesFor(sources, compared)["release-local-apps"].length > 0;
+        const cases: ReadonlyArray<readonly [ReadonlyArray<string>, boolean]> = [
+          [["packages/apps-host/src/worker/entry.ts"], true],
+          [["packages/apps-next/src/runtime.ts"], true],
+          [["packages/apps/src/index.ts"], true],
+          [["apps/local/server/src/implementation/apps-host.ts"], true],
+          [["e2e/tests/local-apps-host-3.spec.ts"], true],
+          [["e2e/tests/local-apps-built-pages.spec.ts"], true],
+          [["e2e/support/page-build-kernel.ts"], true],
+          [["scripts/releases/package.ts"], true],
+          [["scripts/ci/runtime-path.ts"], true],
+          [["bun.lock"], true],
+          [[".github/workflows/checks.yml"], true],
+          [["apps/hosted/cloud/src/worker.ts"], false],
+          [["apps/local/web/src/main.tsx"], false],
+          [["e2e/tests/cloud-apps-accounts.spec.ts"], false],
+          [["apps/marketing/src/index.ts", "notes/readme.md"], false],
+        ];
+        for (const [compared, expected] of cases)
+          expect(selected(compared), JSON.stringify(compared)).toBe(expected);
+        const runs = yield* Effect.forEach(
+          [["packages/apps-host/src/worker/entry.ts"], ["apps/marketing/src/index.ts"]] as const,
+          (compared) => select({ body: block("none"), compared }),
+          { concurrency: "unbounded" },
+        );
+        for (const run of runs) expect(run.exitCode, run.log).toBe(0);
+        expect(runs.map((run) => run.outputs["release-local-apps"])).toEqual(["true", ""]);
+        expect(runs[1]!.summary).toContain(
+          "release-local-apps: skipped, no file it reads changed.",
+        );
+      }),
+  );
+
+  it.effect(
     "the release-docker lane runs the packaged engine's scenarios only for a change to what makes the image's engine differ",
     () =>
       Effect.gen(function* () {
@@ -3831,6 +3883,61 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
           ".github/actions/collector-notes.md",
         ])
           expect(collectorChanged([file]), file).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "e2e-desktop-servers runs for a change to what the desktop's hosted servers run, and for nothing else",
+    () =>
+      Effect.sync(() => {
+        for (const file of [
+          "apps/local/desktop/src/implementation/hosted-servers.ts",
+          "apps/local/desktop/README.md",
+          "apps/hosted/server/src/implementation/desktop-sessions.ts",
+          "apps/hosted/server/src/contracts/desktop-sessions.ts",
+          "packages/mcp-auth/src/implementation/oauth.ts",
+          "apps/hosted/web/src/implementation/pages/mcp-authorize.tsx",
+          "e2e/tests/desktop-servers.spec.ts",
+          "e2e/desktop-servers.config.ts",
+          "e2e/desktop-servers-inputs.ts",
+          "e2e/support/desktop.ts",
+        ])
+          expect(desktopServersChanged([file]), file).toBe(true);
+        for (const file of [
+          "apps/local/server/src/implementation/server.ts",
+          "apps/hosted/server/src/implementation/mcp-oauth.ts",
+          "apps/hosted/server/src/desktop-sessions/notes.md",
+          "apps/hosted/web/src/implementation/pages/agent-setup.tsx",
+          "packages/ui/src/implementation/dashboard/mcp-consent.tsx",
+          "e2e/tests/desktop-sign-in.spec.ts",
+        ])
+          expect(desktopServersChanged([file]), file).toBe(false);
+        expect(desktopServersInputs).toHaveLength(8);
+      }),
+  );
+
+  it.effect(
+    "the select job starts e2e-page-builds when the selection has a sandboxed page build, and only then",
+    () =>
+      Effect.gen(function* () {
+        const runs = yield* Effect.forEach(
+          [
+            "local-apps-records-page-build.spec.ts",
+            "self-host-apps-records-page-build.spec.ts",
+            "local-apps-openapi.spec.ts",
+          ].map((file) => ({ body: block(file), compared: [`e2e/tests/${file}`] })),
+          (input) => select(input),
+          { concurrency: "unbounded" },
+        );
+        for (const run of runs) expect(run.exitCode, run.log).toBe(0);
+        expect(runs[2]!.outputs.local, "the unrelated change still selects scenarios").not.toBe("");
+        expect(runs.map((run) => run.outputs["page-builds"])).toEqual(["true", "true", ""]);
+        expect(runs[0]!.summary).toContain(
+          "e2e-page-builds: runs, on GitHub's ubuntu-24.04 runner, since the selection has a sandboxed page build (e2e/sandboxed-page-builds.ts).",
+        );
+        expect(runs[2]!.summary).toContain(
+          "e2e-page-builds: skipped, the selection has no sandboxed page build (e2e/sandboxed-page-builds.ts).",
+        );
       }),
   );
 
@@ -4399,7 +4506,7 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
   );
 
   it.effect(
-    "each release lane runs its release job's steps for one platform, minus publishing",
+    "each release lane runs its release job's steps for one platform, minus publishing and the release image's own Docker store",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4415,7 +4522,15 @@ layer(NodeServices.layer)("CI E2E selection", (it) => {
           });
         const own = "Read the release identity";
         const lanes = [
-          ["release-docker", "docker", ["Push the tested architecture without moving a channel"]],
+          [
+            "release-docker",
+            "docker",
+            [
+              "Restart Docker on an empty store of this job's own",
+              "Push the tested architecture without moving a channel",
+              "Put Docker back on the runner's own store",
+            ],
+          ],
           [
             "release-local-cli",
             "checks",
@@ -5367,7 +5482,11 @@ layer(NodeServices.layer)("Release check after a push to main", (it) => {
                         "self-host-catalog": "x",
                         "cloud-runners": "[x]",
                         "release-local": "x",
+                        "release-local-apps": "x",
                         "release-docker": "x",
+                        "desktop-servers": "true",
+                        "page-builds": "true",
+                        "node-suites": "true",
                       }
                     : {},
               },

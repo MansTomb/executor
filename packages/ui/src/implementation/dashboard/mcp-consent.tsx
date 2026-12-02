@@ -332,11 +332,15 @@ export function McpConsentTargetRows({
       <McpConsentRow label="Access">
         {target.kind === "api"
           ? "Executor API"
-          : target.connection === undefined
-            ? "All apps"
-            : "One of your connections"}
+          : target.kind === "desktop"
+            ? "Your Executor account"
+            : target.app !== undefined
+              ? `The app ${target.app}'s own MCP server`
+              : target.connection === undefined
+                ? "All apps"
+                : "One of your connections"}
       </McpConsentRow>
-      {target.kind === "mcp" && (
+      {target.kind === "mcp" && target.app === undefined && (
         <McpConsentApprovals mode={mode ?? target.mode} onMode={onMode} disabled={disabled} />
       )}
     </>
@@ -424,7 +428,7 @@ export function McpConsentAccess({
           {
             value: everyApp,
             label: "All apps",
-            detail: "Every app you can use, including apps you add later.",
+            detail: "Every app you can use, including later ones, and deploying apps.",
           },
           ...connections.map((item) => ({
             value: item.id,
@@ -490,6 +494,9 @@ export function McpConsentSummary({
     </div>
   );
 }
+
+export const desktopSignInNote =
+  "This signs the Executor desktop app in to your Executor account. Revoking this sign-in signs the desktop app out, including the windows it opened.";
 
 export function McpConsentDestination({ origin }: { readonly origin: string }) {
   return (

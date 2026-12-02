@@ -181,7 +181,7 @@ export const makeMcp = (options: McpOptions) =>
               ),
             ),
           );
-        const approval = mode === "automatic" ? "client" : "ask";
+        const approval = mode === "automatic" ? "client" : mode === "browser" ? "executor" : "ask";
         const search = (input: Parameters<typeof searchCatalog>[2]) =>
           searchCatalog(options.backend, options.limits, input).pipe(
             withOperationSpan("mcp.search"),
@@ -227,7 +227,13 @@ export const makeMcp = (options: McpOptions) =>
                         caller.pipe(
                           Effect.flatMap(({ id, sessionId }) =>
                             executions
-                              .execute(id, options.backend, executeProgram(code), "result")
+                              .execute(
+                                id,
+                                options.backend,
+                                executeProgram(code),
+                                "result",
+                                approval,
+                              )
                               .pipe(
                                 Effect.flatMap((result) => withLink(result, sessionId, delivery)),
                               ),
@@ -238,7 +244,14 @@ export const makeMcp = (options: McpOptions) =>
                         caller.pipe(
                           Effect.flatMap(({ id, sessionId }) =>
                             executions
-                              .execute(id, options.backend, callTools(input), "result")
+                              .execute(
+                                id,
+                                options.backend,
+                                callTools(input),
+                                "result",
+                                approval,
+                                "path" in input.calls ? "call" : "calls",
+                              )
                               .pipe(
                                 Effect.flatMap((result) => withLink(result, sessionId, delivery)),
                               ),
@@ -301,6 +314,7 @@ export const makeMcp = (options: McpOptions) =>
                               callTools(input),
                               "result",
                               approval,
+                              "path" in input.calls ? "call" : "calls",
                             ),
                           ),
                           observeExecution("mcp.call"),

@@ -205,23 +205,35 @@ export const restrictMcpBackend = <E extends Error, G extends Error>(
       } satisfies ToolPage;
     });
   const describe = (input: Invocation) =>
-    backend
-      .listTools(
-        { app: input.app, accounts: input.accounts, version: input.version },
-        { tools: [input.tool] },
-      )
-      .pipe(
-        Effect.map((page) => {
-          const tool = page.items.find((item) => item.name === input.tool);
-          return tool === undefined ? undefined : { tool, version: page.version };
-        }),
-      );
+    Effect.gen(function* () {
+      let cursor: ToolListInput["cursor"];
+      let version = input.version;
+      do {
+        const page = yield* backend.listTools(
+          { app: input.app, accounts: input.accounts, version, cursor },
+          { tools: [input.tool], unboundedPages: true },
+        );
+        version = page.version;
+        const tool = page.items.find((item) => item.name === input.tool);
+        if (tool !== undefined) return { tool, version };
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return undefined;
+    });
+  const hostPicked = (policy: AuthorizationPolicy, input: Invocation) =>
+    Effect.gen(function* () {
+      const accounts = named(input.accounts);
+      if (accounts.length > 0 || backend.hostPicksAccounts === undefined) return accounts;
+      const targets = permittedTargets(policy.tools, input.app);
+      if (targets === undefined || targets.accounts.size === 0) return accounts;
+      return (yield* backend.hostPicksAccounts(input.app)) ? [...targets.accounts] : accounts;
+    });
   const authorize = (policy: AuthorizationPolicy, input: Invocation) =>
     Effect.gen(function* () {
       const request = {
         app: input.app,
         tool: { name: input.tool },
-        accounts: named(input.accounts),
+        accounts: yield* hostPicked(policy, input),
       };
       const toolRefusal = (allowed: boolean): GrantRefusal | undefined =>
         allowed
@@ -268,7 +280,39 @@ export const restrictMcpBackend = <E extends Error, G extends Error>(
         refuse(permitsApp(policy, app) ? undefined : { reason: "app", app }),
       ),
     );
+  const acceptsUnlistedTools = backend.acceptsUnlistedTools;
+  const hostPicksAccounts = backend.hostPicksAccounts;
+  const describeTool = backend.describeTool;
+  const eventDefinitions = backend.eventDefinitions;
+  const resumeLostQuestion = backend.resumeLostQuestion;
   return {
+    ...(acceptsUnlistedTools === undefined
+      ? {}
+      : {
+          acceptsUnlistedTools: (app: AppId) =>
+            authority.pipe(
+              Effect.flatMap((policy) =>
+                permitsApp(policy, app) ? acceptsUnlistedTools(app) : Effect.succeed(false),
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+        }),
+    ...(describeTool === undefined
+      ? {}
+      : {
+          describeTool: (input: Parameters<typeof describeTool>[0]) =>
+            Effect.gen(function* () {
+              yield* checkSelectedApp(input.app);
+              const tool = yield* describeTool(input);
+              if (tool === undefined) return undefined;
+              const policy = yield* authority;
+              yield* refuse(appRefusal(policy, input.app));
+              return discoversTool(policy, { app: input.app, tool }) ? tool : undefined;
+            }),
+        }),
+    ...(resumeLostQuestion === undefined ? {} : { resumeLostQuestion }),
+    ...(eventDefinitions === undefined ? {} : { eventDefinitions }),
+    ...(hostPicksAccounts === undefined ? {} : { hostPicksAccounts }),
     findEventSubscription: (key) => backend.findEventSubscription(key),
     subscribeEvent: (input) =>
       (input.target.app === null

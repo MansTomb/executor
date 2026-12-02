@@ -95,6 +95,12 @@ export interface ApiAccess {
   readonly grant?: {
     readonly id: GrantId;
   };
+  readonly desktop?: true;
+}
+
+export interface AlsoAccepted {
+  readonly desktop?: boolean | undefined;
+  readonly tools?: boolean | undefined;
 }
 
 export class BearerAuthentication extends Context.Service<
@@ -106,6 +112,7 @@ export class BearerAuthentication extends Context.Service<
     readonly authenticate: (
       headers: Headers,
       organization?: OrganizationReference,
+      options?: AlsoAccepted,
     ) => Effect.Effect<ApiAccess, Unauthorized | OrganizationForbidden | AuthenticationUnavailable>;
   }
 >()("hosted/BearerAuthentication") {}

@@ -130,6 +130,8 @@ export const consentTo = (
         consentResources: undefined,
         tokens: Effect.die("The authorization request was refused"),
         credentials: Effect.die("The authorization request was refused"),
+        tokenPair: Effect.die("The authorization request was refused"),
+        exchanged: Effect.die("The authorization request was refused"),
       };
     const consentPage = next;
     const consented = yield* api.request(
@@ -139,31 +141,37 @@ export const consentTo = (
       { accept: true, oauth_query: consentPage.search.slice(1) },
       headers,
     );
-    const exchange = Effect.gen(function* () {
-      const { url } = yield* body(Schema.Struct({ url: Schema.String }), consented);
-      const code = new URL(url).searchParams.get("code");
-      expect(code).not.toBeNull();
-      const exchanged = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const response = yield* http.execute(
-            HttpClientRequest.post(`${origin}/api/auth/oauth2/token`).pipe(
-              HttpClientRequest.bodyUrlParams({
-                grant_type: "authorization_code",
-                client_id: clientId,
-                code: code ?? "",
-                code_verifier: verifier,
-                redirect_uri: redirect,
-                ...resourceField,
-              }),
-            ),
-          );
-          expect(response.status).toBe(200);
-          return yield* response.json;
-        }),
-      );
-      return yield* issuedTokens(exchanged);
-    });
-    const credentials = yield* Effect.cached(exchange);
+    const exchanged = yield* Effect.cached(
+      Effect.gen(function* () {
+        const { url } = yield* body(Schema.Struct({ url: Schema.String }), consented);
+        const code = new URL(url).searchParams.get("code");
+        expect(code).not.toBeNull();
+        return yield* Effect.scoped(
+          Effect.gen(function* () {
+            const response = yield* http.execute(
+              HttpClientRequest.post(`${origin}/api/auth/oauth2/token`).pipe(
+                HttpClientRequest.bodyUrlParams({
+                  grant_type: "authorization_code",
+                  client_id: clientId,
+                  code: code ?? "",
+                  code_verifier: verifier,
+                  redirect_uri: redirect,
+                  ...resourceField,
+                }),
+              ),
+            );
+            return { status: response.status, body: yield* response.json };
+          }),
+        );
+      }),
+    );
+    const credentials = yield* Effect.cached(
+      Effect.gen(function* () {
+        const answer = yield* exchanged;
+        expect(answer.status).toBe(200);
+        return yield* issuedTokens(answer.body);
+      }),
+    );
     return {
       status: consented.status,
       refused: null,
@@ -171,6 +179,11 @@ export const consentTo = (
       consentResources: consentPage.searchParams.getAll("resource"),
       tokens: Effect.map(credentials, (issued) => issued.accessToken),
       credentials,
+      tokenPair: Effect.map(credentials, ({ accessToken, refreshToken }) => ({
+        access: accessToken,
+        refresh: refreshToken,
+      })),
+      exchanged,
     };
   });
 

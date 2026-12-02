@@ -26,10 +26,30 @@ import type {
   EventSubscriptionKey,
   EventsUnavailable,
   SubscribeEvent,
+  Tool,
+  VersionId,
 } from "@executor-js/sdk/core";
+import type { ElicitationHandler, ElicitationResponse } from "apps/contracts";
 import { Context, type Effect } from "effect";
 
+export interface PerTool {
+  readonly perTool?: true | undefined;
+}
+
+export interface SkillsUnavailable {
+  readonly unavailable?: { readonly reason: string } | undefined;
+}
+import type { ElicitationRequestId } from "./interactions.ts";
+
 export type McpEventKey = Omit<EventSubscriptionKey, "principal">;
+
+export interface AppEventType {
+  readonly slug: string;
+  readonly name: string;
+  readonly description: string;
+  readonly filters: Readonly<Record<string, unknown>>;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
 
 export type McpEventTarget =
   | { readonly app: AppId; readonly event: string | null }
@@ -42,11 +62,15 @@ export type McpEventError =
   | EventCallbackFailed
   | EventsUnavailable;
 
+interface CatalogOrigin {
+  readonly appHost?: true;
+}
+
 export interface McpBackend<E extends Error> {
   readonly listSkills: (
     input: Parameters<Executor["skills"]["list"]>[0],
     options?: CatalogReadOptions,
-  ) => Effect.Effect<AppSkillCatalog, E>;
+  ) => Effect.Effect<AppSkillCatalog & SkillsUnavailable, E>;
   readonly bundleSkills: (
     input: Parameters<Executor["skills"]["bundle"]>[0],
     options?: CatalogReadOptions,
@@ -70,14 +94,20 @@ export interface McpBackend<E extends Error> {
   readonly indexTools: (
     input: Parameters<Executor["tools"]["index"]>[0],
     options?: ToolListOptions,
-  ) => Effect.Effect<ToolIndex, E>;
+  ) => Effect.Effect<ToolIndex & CatalogOrigin, E>;
   readonly searchableTools: (
     input: Parameters<Executor["tools"]["searchable"]>[0],
     options?: ToolListOptions,
-  ) => Effect.Effect<SearchableTools, E>;
+  ) => Effect.Effect<SearchableTools & CatalogOrigin, E>;
   readonly searchTools: (
     input: Parameters<Executor["tools"]["search"]>[0],
   ) => Effect.Effect<ToolSearchPage, E>;
+  readonly eventDefinitions?: () => Effect.Effect<ReadonlyArray<AppEventType>, E>;
+  readonly describeTool?: (input: {
+    readonly app: AppId;
+    readonly version: VersionId;
+    readonly tool: string;
+  }) => Effect.Effect<Tool | undefined, E>;
   readonly callTool: (
     input: Parameters<Executor["tools"]["call"]>[0],
     options?: ToolInvocationOptions,
@@ -93,12 +123,53 @@ export interface McpBackend<E extends Error> {
     readonly app: AppId | null;
     readonly key: McpEventKey;
   }) => Effect.Effect<void, E>;
+  readonly acceptsUnlistedTools?: (app: AppId) => Effect.Effect<boolean>;
+  readonly hostPicksAccounts?: (app: AppId) => Effect.Effect<boolean>;
+  readonly resumeLostQuestion?: (
+    caller: string,
+    requestId: typeof ElicitationRequestId.Type,
+  ) => Effect.Effect<LostQuestion | undefined, E>;
   readonly resumeInvocation: (
     request: typeof ToolPending.Type,
     response: Parameters<Executor["tools"]["resume"]>[0]["response"],
     options?: ToolInvocationOptions,
   ) => Effect.Effect<ToolResumeResult, E>;
 }
+
+export type McpCallOrigin = "call" | "calls" | "execute";
+
+export type McpApprovalMode = "ask" | "client" | "executor";
+
+export interface McpCall {
+  readonly caller: string;
+  readonly approval: McpApprovalMode;
+  readonly origin: McpCallOrigin;
+  readonly path: string;
+  readonly stopping: () => boolean;
+  readonly insist: (requestId: string) => void;
+  readonly ask: (
+    requestId: typeof ElicitationRequestId.Type,
+    form: Parameters<ElicitationHandler>[0],
+    signal: AbortSignal,
+  ) => ReturnType<ElicitationHandler>;
+}
+
+export const CurrentMcpCall = Context.Reference<McpCall | undefined>("executor/mcp/CurrentCall", {
+  defaultValue: () => undefined,
+});
+
+export type LostQuestion =
+  | { readonly status: "expired" }
+  | { readonly status: "program-lost"; readonly origin: McpCallOrigin }
+  | {
+      readonly status: "call";
+      readonly path: string;
+      readonly form: Parameters<ElicitationHandler>[0];
+      readonly answer: (
+        response: ElicitationResponse,
+        options?: ToolInvocationOptions,
+      ) => Effect.Effect<ToolCallResult, Error>;
+    };
 
 export const CurrentMcpExecution = Context.Reference<string | undefined>(
   "executor/mcp/CurrentExecution",

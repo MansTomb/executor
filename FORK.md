@@ -909,3 +909,23 @@ The full lane gate passed prepare (1 s), check (28 s), focused-self-host (1091 s
 The pre-deploy stopped-volume backup `rustfs:backups/compose-parse-online-port-xjtnok_executor/compose-parse-online-port-xjtnok_executor-v2-data-2026-11-25T11-35-36-793Z.tar` read back 974,376,960 bytes with SHA-256 `4046a6143dd708688a86693768a1e71d08596a45a6fcd7725677804e9b031757`. All 17 connected apps passed a read or catalog check before and after the deploy and after the watch. The clickup analytics window matched before and after. The management app advanced from `dpl_8662ceeb-b1b1-4ea0-8e51-34eb927400e1` to `dpl_99aeb248-aff4-4a5d-8f19-434b1833bfdf`; a fresh MCP session found 106 management operations and loaded both skills.
 
 The 15-minute watch passed 61 samples over 900.1 seconds with no restarts, replacements or OOM events; cgroup memory ranged from 903.5 to 1182.9 MiB and ended at 1130.8 MiB. Evidence is in `~/Work/Research/executor-release-20261125-f9ef7735a-2`, retained through 2026-12-09.
+
+## Upstream integration on 2026-12-02
+
+Upstream `v2` at `dbebd7fea` adds 46 commits since `e15cb2fda`. Effect
+stays at 4.1.4. Storage stays at 4.0.17, and the migration source, including
+the shipped 4.0.2 analytics baseline, is byte-for-byte unchanged.
+
+Upstream adds the opt-in app host for apps 2, account-linking and desktop-session
+changes, and restart diagnostics for interrupted MCP calls. Self-host keeps
+the new app host off by default. The merge preserves the fork's compact MCP
+delivery, direct-call and execute output limits, live summary-first discovery,
+bounded describe continuation, scoped read-only grants, OAuth refresh rejection
+logs, tool diagnostics, analytics, worker limits, GC, and request drain. The
+upstream per-tool descriptions remain available for new-format app catalogs.
+
+The fork's summary index dispatches to the app host for new-format apps.
+Per-tool descriptions use the current request inside programs as well as for
+direct description. Catalog entries pin the new-format deployment so an active
+program cannot switch implementations after it pauses. App-specific OAuth grants
+bind the exact consent created for that request.

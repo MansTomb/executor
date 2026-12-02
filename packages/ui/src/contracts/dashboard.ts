@@ -1,3 +1,4 @@
+import { isDeployed } from "@executor-js/sdk";
 import type {
   Account,
   AccountCheckStatus,
@@ -50,11 +51,17 @@ export interface AccountDetail {
   readonly revocation: "automatic" | "manual";
   readonly canManage: boolean;
 }
+export interface AppSetupNeeded {
+  readonly app: AppId;
+  readonly message: string;
+  readonly settings: readonly string[];
+}
 export interface Inventory {
   readonly apps: readonly App[];
   readonly links: readonly AppAccountLink[];
   readonly appLinks: readonly SharedAppLink[];
   readonly accounts: readonly AccountSummary[];
+  readonly setup?: readonly AppSetupNeeded[];
 }
 export type Query<A, E> = Atom.Atom<AsyncResult.AsyncResult<A, E>>;
 export interface QueryProps<A, E> {
@@ -94,6 +101,8 @@ export const AppView = Schema.Literals([
   "history",
   "versions",
   "settings",
+  "runs",
+  "calls",
 ]);
 export type AppView = typeof AppView.Type;
 export const AppViewFromUrl = Schema.Union([
@@ -142,6 +151,7 @@ export interface DashboardBindings {
   readonly catalogIcons: Atom.Atom<CatalogIcons>;
   readonly AppLink: ComponentType<AppLinkProps>;
   readonly AccountLink: ComponentType<AccountLinkProps>;
+  readonly appIconUrl?: ((app: App) => string | undefined) | undefined;
 }
 
 export const accountNeedsSignIn = (account: AccountSummary, now = Date.now()) =>
@@ -184,7 +194,7 @@ export function appToolReadiness<A extends AccountSummary>(
   | { readonly state: "unavailable"; readonly accounts: readonly A[] }
   | { readonly state: "rejected"; readonly accounts: readonly A[] }
   | { readonly state: "ready"; readonly warnings: readonly AccountCheckWarning<A>[] } {
-  if (app.activeVersion === null) return { state: "not-deployed" };
+  if (!isDeployed(app)) return { state: "not-deployed" };
   const selected = usedAccounts(requirements);
   if (selected === undefined)
     return {

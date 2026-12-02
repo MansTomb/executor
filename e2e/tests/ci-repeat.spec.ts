@@ -647,6 +647,10 @@ layer(NodeServices.layer)("CI repeat", (it) => {
           "release-docker",
           "release-local-cli",
           "release-local-desktop",
+          "release-local-apps",
+          "e2e-desktop-servers",
+          "e2e-page-builds",
+          "e2e-node-suites",
         ]);
         for (const job of ["check", "e2e"] as const) {
           const dependencies = dependenciesOf(job);

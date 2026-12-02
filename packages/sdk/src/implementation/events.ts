@@ -136,8 +136,15 @@ export const makeEvents = (input: {
   const declared = (app: AppId) =>
     Effect.gen(function* () {
       const row = yield* query(() => db.findFirst("apps", { where: (b) => b("id", "=", app) }));
-      if (row === null || row.activeDeployment === null)
-        return { owner: row?.owner, events: {} as DeclaredEvents };
+      if (row === null) return { owner: undefined, events: {} as DeclaredEvents };
+      if (row.activeDeployment === null)
+        return {
+          owner: row.owner,
+          events:
+            options?.newFormatDeclared === undefined
+              ? ({} as DeclaredEvents)
+              : yield* options.newFormatDeclared(AppId.make(app)),
+        };
       const version = yield* query(() =>
         db.findFirst("deployments", { where: (b) => b("id", "=", row.activeDeployment) }),
       );
@@ -460,7 +467,7 @@ export const makeEvents = (input: {
       Effect.map((found) => found?.metadata ?? null),
     );
 
-  const record: ExecutorEvents["record"] = ({ app, accounts, events }) =>
+  const record: ExecutorEvents["record"] = ({ app, accounts, events, member }) =>
     Effect.gen(function* () {
       if (events.length === 0) return;
       const time = yield* now;
@@ -497,6 +504,7 @@ export const makeEvents = (input: {
           );
           const matching = subscriptions.filter(
             (row) =>
+              (member === undefined || row.subject === member) &&
               (row.event === occurrence.name || row.event === null) &&
               Option.match(Schema.decodeUnknownOption(EventArguments)(row.arguments), {
                 onNone: () => false,
@@ -594,6 +602,7 @@ export const makeEvents = (input: {
       readonly attempts?: number;
       readonly nextAt?: Date;
       readonly lastError?: string | null;
+      readonly createdAt?: Date;
     },
     time: number,
   ) =>
@@ -635,6 +644,30 @@ export const makeEvents = (input: {
         found.metadata.expiresAt.getTime() <= time
       )
         return yield* finish(delivery, { status: "dropped" }, time);
+      if (options?.newFormatDeclared === undefined) {
+        const emitter = yield* query(() =>
+          db.findFirst("apps", { where: (b) => b("id", "=", occurrence.app) }),
+        );
+        if (emitter !== null && emitter.activeDeployment === null) {
+          yield* query(() =>
+            db.updateMany("events", {
+              where: (b) => b("id", "=", occurrence.id),
+              set: { createdAt: new Date(time) },
+            }),
+          );
+          return yield* finish(
+            delivery,
+            {
+              status: "pending",
+              attempts: delivery.attempts,
+              lastError: "new_format_off",
+              nextAt: new Date(time + limits.firstBackoffMs),
+              createdAt: new Date(time),
+            },
+            time,
+          );
+        }
+      }
       if (occurrence.createdAt.getTime() < time - limits.retentionMs)
         return yield* finish(delivery, { status: "dropped", lastError: "expired" }, time);
       const retry = (reason: string) =>
@@ -744,12 +777,21 @@ export const makeEvents = (input: {
       return yield* retry(failureOf(status));
     }).pipe(Effect.withSpan("sdk.events.attempt"));
 
-  const cleanup = (time: number) =>
+  const cleanup = (
+    time: number,
+    subscriptionIds: readonly string[] | undefined,
+    appIds: readonly string[] | undefined,
+  ) =>
     Effect.gen(function* () {
       const cutoff = new Date(time - limits.retentionMs);
       yield* query(() =>
         db.updateMany("eventDeliveries", {
-          where: (b) => b.and(b("status", "=", "pending"), b("createdAt", "<", cutoff)),
+          where: (b) =>
+            b.and(
+              b("status", "=", "pending"),
+              b("createdAt", "<", cutoff),
+              within(b as never, "subscription", subscriptionIds) as never,
+            ),
           set: {
             status: "dropped",
             lastError: "expired",
@@ -761,19 +803,78 @@ export const makeEvents = (input: {
       );
       yield* query(() =>
         db.deleteMany("eventDeliveries", {
-          where: (b) => b.and(b("status", "!=", "pending"), b("finishedAt", "<", cutoff)),
+          where: (b) =>
+            b.and(
+              b("status", "!=", "pending"),
+              b("finishedAt", "<", cutoff),
+              within(b as never, "subscription", subscriptionIds) as never,
+            ),
         }),
       );
-      yield* query(() => db.deleteMany("events", { where: (b) => b("createdAt", "<", cutoff) }));
+      yield* query(() =>
+        db.deleteMany("events", {
+          where: (b) =>
+            b.and(b("createdAt", "<", cutoff), within(b as never, "app", appIds) as never),
+        }),
+      );
     });
+
+  const scope = options?.owners;
+  const scopedOwners = scope === undefined ? [] : "only" in scope ? scope.only : scope.except;
+  const ownedSubscriptions = Effect.suspend(() =>
+    scope === undefined
+      ? Effect.succeed(undefined)
+      : scopedOwners.length === 0
+        ? Effect.succeed([] as string[])
+        : query(() =>
+            db.findMany("eventSubscriptions", {
+              select: ["id"],
+              where: (b) => b("owner", "in", [...scopedOwners]),
+            }),
+          ).pipe(Effect.map((rows) => rows.map((row) => row.id))),
+  );
+  const ownedApps = Effect.suspend(() =>
+    scope === undefined
+      ? Effect.succeed(undefined)
+      : scopedOwners.length === 0
+        ? Effect.succeed([] as string[])
+        : query(() =>
+            db.findMany("apps", {
+              select: ["id"],
+              where: (b) => b("owner", "in", [...scopedOwners]),
+            }),
+          ).pipe(Effect.map((rows) => rows.map((row) => String(row.id)))),
+  );
+  const within = <B>(
+    b: B & {
+      (column: string, op: "in" | "not in", values: readonly string[]): unknown;
+    },
+    column: string,
+    ids: readonly string[] | undefined,
+  ) =>
+    ids === undefined || scope === undefined
+      ? true
+      : "only" in scope
+        ? ids.length === 0
+          ? false
+          : b(column, "in", ids)
+        : ids.length === 0
+          ? true
+          : b(column, "not in", ids);
 
   const deliver: ExecutorEvents["deliver"] = ({ maxDeliveries }) =>
     Effect.gen(function* () {
       if (options === undefined) return false;
       const time = yield* now;
+      const subscriptionIds = yield* ownedSubscriptions;
       const lapsed = yield* query(() =>
         db.findMany("eventSubscriptions", {
-          where: (b) => b.and(b("status", "=", "active"), b("expiresAt", "<=", new Date(time))),
+          where: (b) =>
+            b.and(
+              b("status", "=", "active"),
+              b("expiresAt", "<=", new Date(time)),
+              within(b as never, "id", subscriptionIds) as never,
+            ),
           limit: 100,
         }),
       );
@@ -788,6 +889,7 @@ export const makeEvents = (input: {
               b("status", "=", "pending"),
               b("nextAt", "<=", new Date(time)),
               b("leaseUntil", "<=", new Date(time)),
+              within(b as never, "subscription", subscriptionIds) as never,
             ),
           orderBy: ["nextAt", "asc"],
           limit: maxDeliveries,
@@ -807,7 +909,7 @@ export const makeEvents = (input: {
           ),
         { concurrency: 8, discard: true },
       );
-      yield* cleanup(time).pipe(
+      yield* cleanup(time, subscriptionIds, yield* ownedApps).pipe(
         traceFailure("sdk.events.retention"),
         Effect.catch(() => Effect.logWarning("Event retention cleanup failed")),
       );
@@ -843,11 +945,17 @@ export const makeEvents = (input: {
     stop: ({ id, reason }) => stopWith(id, reason),
     record,
     deliver,
-    nextWake: query(() =>
-      db.findFirst("eventDeliveries", {
-        where: (b) => b("status", "=", "pending"),
-        orderBy: ["nextAt", "asc"],
-      }),
+    nextWake: Effect.flatMap(ownedSubscriptions, (subscriptionIds) =>
+      query(() =>
+        db.findFirst("eventDeliveries", {
+          where: (b) =>
+            b.and(
+              b("status", "=", "pending"),
+              within(b as never, "subscription", subscriptionIds) as never,
+            ),
+          orderBy: ["nextAt", "asc"],
+        }),
+      ),
     ).pipe(Effect.map((row) => (row === null ? null : row.nextAt))),
   };
 };

@@ -19,16 +19,25 @@ export const ConnectionId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]
   Schema.brand("McpConnectionId"),
 );
 export type ConnectionId = typeof ConnectionId.Type;
+export const McpApp = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
+);
+export type McpApp = typeof McpApp.Type;
 export const McpAddress = Schema.Struct({
   mode: ApprovalMode,
   connection: Schema.optionalKey(ConnectionId),
+  app: Schema.optionalKey(McpApp),
 });
 export type McpAddress = typeof McpAddress.Type;
 export const GrantTarget = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("mcp"), ...McpAddress.fields }),
   Schema.Struct({ kind: Schema.Literal("api") }),
+  Schema.Struct({ kind: Schema.Literal("desktop") }),
 ]);
 export type GrantTarget = typeof GrantTarget.Type;
+export const grantScope = (kind: GrantTarget["kind"]) =>
+  kind === "mcp" ? "mcp" : kind === "api" ? "executor" : "desktop";
+export const desktopResource = (resourceOrigin: string) => `${resourceOrigin}/api/desktop`;
 export const Grant = Schema.Struct({ id: GrantId, policy: GrantPolicy, target: GrantTarget });
 export type Grant = typeof Grant.Type;
 
@@ -76,7 +85,9 @@ export const recordedTarget = (
 ): GrantTarget | undefined => {
   const connection = record.connection ?? undefined;
   const mode = record.mode ?? undefined;
-  if (consented.kind === "api")
+  if (consented.kind === "mcp" && consented.app !== undefined)
+    return connection === undefined ? consented : undefined;
+  if (consented.kind !== "mcp")
     return mode === undefined && connection === undefined ? consented : undefined;
   if (mode === undefined) return connection === consented.connection ? consented : undefined;
   return connection === undefined ? { kind: "mcp", mode } : { kind: "mcp", mode, connection };
@@ -101,9 +112,23 @@ const mcpQuery = (address: McpAddress) => {
   const encoded = query.toString();
   return encoded === "" ? "" : `?${encoded}`;
 };
+export const appMcpPathname = (app: McpApp) => `/mcp/apps/${app}`;
+export const appMcpPath = (
+  pathname: string,
+): { readonly app: McpApp; readonly organization?: string } | undefined => {
+  const match = /^(?:\/org\/([^/]+))?\/mcp\/apps\/([^/]+)$/u.exec(pathname);
+  if (match === null) return undefined;
+  const app = match[2];
+  if (!Schema.is(McpApp)(app)) return undefined;
+  const organization = match[1];
+  return organization === undefined ? { app } : { app, organization };
+};
+export const appMcpAddress = (app: McpApp): McpAddress => ({ mode: "model", app });
 /** Canonical OAuth audience for each MCP address. Query parameters are valid RFC 8707 resource URIs. */
 export const mcpResource = (resourceOrigin: string, address: McpAddress) =>
-  `${resourceOrigin}/mcp${mcpQuery(address)}`;
+  address.app === undefined
+    ? `${resourceOrigin}/mcp${mcpQuery(address)}`
+    : `${resourceOrigin}${appMcpPathname(address.app)}`;
 
 export type OriginList = readonly [string, ...string[]];
 export interface ResourceOrigins {
@@ -117,6 +142,11 @@ export const singleResourceOrigin = (origin: string): ResourceOrigins => ({
 });
 export const requestResourceOrigin = (origins: OriginList, host: string | undefined) =>
   origins.find((origin) => new URL(origin).host === host) ?? origins[0];
+export const appMcpOAuthResources = (mcpOrigins: OriginList, app: McpApp) =>
+  mcpOrigins.map((origin) => ({
+    identifier: mcpResource(origin, appMcpAddress(app)),
+    allowedScopes: ["mcp", "offline_access"],
+  }));
 export const mcpOAuthResources = (mcpOrigins: OriginList, connection?: ConnectionId) =>
   mcpOrigins.flatMap((origin) =>
     ApprovalMode.literals.map((mode) => ({
@@ -127,10 +157,11 @@ export const mcpOAuthResources = (mcpOrigins: OriginList, connection?: Connectio
 /**
  * RFC 8707 makes `resource` optional. A request that names none is for the plain MCP URL
  * that discovery advertises, in its original model mode: no approval mode or connection is
- * implied. API authority is never a default; a request for the `executor` scope has none.
+ * implied. API and desktop authority are never a default; a request for the `executor` or
+ * `desktop` scope has none.
  */
 export const defaultResource = (mcpOrigin: string, scope: string | undefined) =>
-  scope?.split(" ").includes("executor") === true
+  scope?.split(" ").some((item) => item === "executor" || item === "desktop") === true
     ? undefined
     : mcpResource(mcpOrigin, { mode: "model" });
 export const grantTarget = (
@@ -143,9 +174,17 @@ export const grantTarget = (
   const url = URL.parse(resource);
   if (url === null) return undefined;
   if (origins.api.includes(url.origin) && resource === `${url.origin}/api`) return { kind: "api" };
+  if (origins.api.includes(url.origin) && resource === desktopResource(url.origin))
+    return { kind: "desktop" };
   const legacy = legacyMcpTarget(origins, resource);
   if (legacy !== undefined) return { kind: "mcp", mode: legacy.mode };
-  if (!origins.mcp.includes(url.origin) || url.pathname !== "/mcp") return undefined;
+  if (!origins.mcp.includes(url.origin)) return undefined;
+  const passThrough = appMcpPath(url.pathname);
+  if (passThrough !== undefined && passThrough.organization === undefined) {
+    const address = appMcpAddress(passThrough.app);
+    return mcpResource(url.origin, address) === resource ? { kind: "mcp", ...address } : undefined;
+  }
+  if (url.pathname !== "/mcp") return undefined;
   const address = requestedMcpAddress(url);
   return address !== undefined && mcpResource(url.origin, address) === resource
     ? { kind: "mcp", ...address }
@@ -209,6 +248,8 @@ export const legacyMcpTarget = (
 };
 
 export const mcpResourceMetadataUrl = (resourceOrigin: string, address: McpAddress) => {
+  if (address.app !== undefined)
+    return `${resourceOrigin}/.well-known/oauth-protected-resource${appMcpPathname(address.app)}`;
   const query = new URLSearchParams();
   if (address.connection !== undefined) query.set("connection", address.connection);
   query.set("elicitation_mode", address.mode);
