@@ -1303,6 +1303,7 @@ export const app = McpServer.layerHttpRequestScoped({
           }),
         )(result.structuredContent);
         const response = raw.execution.value.error.response;
+        expect(response.operation).toBe(`${app.slug}.reads`);
         expect(response, "the answer carries no recovery of Executor's").not.toHaveProperty(
           "recovery",
         );

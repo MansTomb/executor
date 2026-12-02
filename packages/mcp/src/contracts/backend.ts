@@ -109,7 +109,7 @@ export interface McpBackend<E extends Error> {
     readonly tool: string;
   }) => Effect.Effect<Tool | undefined, E>;
   readonly callTool: (
-    input: Parameters<Executor["tools"]["call"]>[0],
+    input: Parameters<Executor["tools"]["call"]>[0] & CatalogOrigin,
     options?: ToolInvocationOptions,
   ) => Effect.Effect<ToolCallResult, E>;
   readonly findEventSubscription: (key: McpEventKey) => Effect.Effect<EventSubscription | null, E>;

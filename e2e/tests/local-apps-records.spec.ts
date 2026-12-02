@@ -22,8 +22,13 @@ const todaysApp = [
 const Deployed = Schema.Struct({
   app: Schema.Struct({ id: Schema.String, slug: Schema.String, activeVersion: Schema.String }),
 });
+const DescribeRequest = Schema.Struct({
+  paths: Schema.Array(Schema.String),
+  offset: Schema.optionalKey(Schema.Int),
+});
 const Described = Schema.Struct({
   items: Schema.Array(Schema.Struct({ path: Schema.String })),
+  next: Schema.NullOr(DescribeRequest),
 });
 const Called = Schema.Struct({
   execution: Schema.Struct({
@@ -322,12 +327,15 @@ layer(TestLive, { excludeTestServices: true })("Local app records", (it) => {
           "appRecords.query",
           "appRecords.database",
         ].map((operation) => `tools.executor.${operation}`);
-        const described = yield* tool("describe", { paths: operations }, Described);
-        yield* evidence.json(
-          "described.json",
-          described.items.map((item) => item.path),
-        );
-        expect(described.items.map((item) => item.path).sort()).toEqual([...operations].sort());
+        const described = new Set<string>();
+        let next: typeof DescribeRequest.Type | null = { paths: operations };
+        while (next !== null) {
+          const page: typeof Described.Type = yield* tool("describe", next, Described);
+          for (const item of page.items) described.add(item.path);
+          next = page.next;
+        }
+        yield* evidence.json("described.json", [...described]);
+        expect([...described].sort()).toEqual([...operations].sort());
 
         yield* call("add_note", { text: "from the gateway" });
         const calls = yield* until(

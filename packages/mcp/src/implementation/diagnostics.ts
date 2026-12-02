@@ -106,23 +106,13 @@ const summary = ({
   phase,
   reference,
 }: McpErrorResponse) =>
-  `${operation === undefined ? "" : `${operation}: `}${code} (HTTP ${status}): ${message}${recovery === undefined ? "" : ` Recovery: ${recovery.action}`} Retryable (unchanged call): ${retryable ? "yes" : "no"}.${phase === undefined ? "" : ` Phase: ${phase}.`}${reference === undefined ? "" : ` Reference: ${reference}.`}`;
+  `${operation === undefined ? "" : `${operation}: `}${code} (HTTP ${status}): ${message}${recovery === undefined ? "" : ` Recovery: ${recovery.action} Retryable (unchanged call): ${retryable ? "yes" : "no"}.`}${phase === undefined ? "" : ` Phase: ${phase}.`}${reference === undefined ? "" : ` Reference: ${reference}.`}`;
 
 const withOperation = (
   response: McpErrorResponse,
   operation: string | undefined,
 ): McpErrorResponse =>
-  operation === undefined
-    ? response
-    : {
-        ...response,
-        operation: bounded(operation, 1024),
-        recovery: response.recovery ?? {
-          action: "Check current state with a safe read before repeating the operation.",
-          instructions:
-            "The operation failed. External effects may already have occurred; retry safety is not implied.",
-        },
-      };
+  operation === undefined ? response : { ...response, operation: bounded(operation, 1024) };
 
 export const diagnostic = (error: Error, site: FailureSite, operation?: string): string =>
   Option.match(located(error, site), {

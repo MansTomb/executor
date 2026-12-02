@@ -1077,7 +1077,9 @@ function catalog(
                     app: entry.target.id,
                     accounts,
                     tool: entry.tool.name,
-                    ...(entry.target.appHost ? { version: entry.target.version } : {}),
+                    ...(entry.target.appHost
+                      ? { appHost: true as const, version: entry.target.version }
+                      : {}),
                     ...(entry.exact === true
                       ? {}
                       : { kind: entry.tool.readOnly === true ? "query" : "mutation" }),

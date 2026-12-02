@@ -1865,6 +1865,10 @@ export const appsHostBackend = <E extends Error>(
           );
           return options.recordCall === undefined ? work : options.recordCall(input, work);
         });
+      if (input.appHost === true && input.version !== undefined)
+        return markedApprovalWhenHosted(input.app)(
+          hostedCall(Effect.fail(new VersionNotFound({ app: input.app, version: input.version }))),
+        );
       const pinned =
         options.pins === undefined
           ? Effect.succeed(false)

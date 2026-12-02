@@ -138,8 +138,8 @@ layer(TestLive, { excludeTestServices: true })("Local app host, OpenAPI tools", 
           (item) => item.path === path("stripe.GetCustomers"),
         );
         expect(summary, "the summarised GET is found by its description").toBeDefined();
-        expect(summary?.input, "search indexed the summary, not the full schema").not.toContain(
-          "limit",
+        expect(summary?.input, "search includes the selected tool's input preview").toContain(
+          "limit?: number",
         );
         const described = yield* Schema.decodeUnknownEffect(Described)(
           (yield* tool("Describe Stripe tools", "describe", {

@@ -69,9 +69,12 @@ layer(TestLive, { excludeTestServices: true })("Local tool call statements", (it
         );
         const newFormat = yield* both("A warm new-format call", app.slug, "pong v0");
         const todays = yield* both("A warm today's-format call", today.slug, "pong today");
+        yield* evidence.json("local-statements.json", {
+          newFormatFirst: { count: newFormatFirst.count, statements: newFormatFirst.statements },
+          newFormat,
+          todays,
+        });
         const deploymentRead = "select d.app, d.id, d.owner, d.build, d.source_commit";
-        const texts = (statements: ReadonlyArray<{ readonly text: string }>) =>
-          statements.map((statement) => statement.text).sort();
         const beyond = (more: ReadonlyArray<string>, less: ReadonlyArray<string>) => {
           const left = [...more];
           for (const text of less) {
@@ -95,20 +98,16 @@ layer(TestLive, { excludeTestServices: true })("Local tool call statements", (it
         ];
         expect(
           newFormat.inside.count,
-          "inside the call a warm new-format call makes two statements",
-        ).toBe(2);
+          "inside the call a warm new-format call uses the deployment already selected",
+        ).toBe(0);
         expect(
           todays.inside.count,
           "inside the call a warm today's call makes two statements",
         ).toBe(2);
         expect(
-          texts(newFormat.inside.statements),
-          "both formats make the same statements inside the call",
-        ).toEqual(texts(todays.inside.statements));
-        expect(
           newFormat.request.count,
-          "a warm new-format call's whole request makes seven statements, as it no longer lists before calling",
-        ).toBe(7);
+          "a warm new-format call's request makes five statements and skips the legacy deployment lookup",
+        ).toBe(5);
         expect(
           todays.request.count,
           "a warm today's call's whole request makes eight statements",
@@ -125,9 +124,9 @@ layer(TestLive, { excludeTestServices: true })("Local tool call statements", (it
           unmatched(todaysTexts, newFormatTexts)
             .map((text) => listingReads.find((read) => text.startsWith(read)) ?? text.slice(0, 80))
             .sort(),
-          "of a today's call's statements, a new-format call's request leaves out exactly the two its listing made",
-        ).toEqual([...listingReads].sort());
-        yield* evidence.json("local-first-statements.json", newFormatFirst.statements);
+          "a new-format call skips the legacy statements for listing and dispatch",
+        ).toEqual([...listingReads, ...listingReads].sort());
+
         expect(
           beyond(
             newFormatFirst.statements
@@ -137,11 +136,6 @@ layer(TestLive, { excludeTestServices: true })("Local tool call statements", (it
           ),
           "the first new-format call after its deploy makes a warm call's statements of its own, without reading its deployment again, leaving out the app's tool listing it starts in the background",
         ).toEqual([]);
-        yield* evidence.json("local-statements.json", {
-          newFormatFirst: { count: newFormatFirst.count, statements: newFormatFirst.statements },
-          newFormat,
-          todays,
-        });
       }).pipe(Effect.provide(McpClient.layer)),
     ),
   );

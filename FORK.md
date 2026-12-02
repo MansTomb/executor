@@ -929,3 +929,7 @@ Per-tool descriptions use the current request inside programs as well as for
 direct description. Catalog entries pin the new-format deployment so an active
 program cannot switch implementations after it pauses. App-specific OAuth grants
 bind the exact consent created for that request.
+
+New-format app errors retain the callable operation and the app's declared
+fields. Executor presents its own next step when the error carries an Executor
+recovery instruction.
