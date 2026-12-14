@@ -1,16 +1,12 @@
 import { Random } from "alchemy";
 import * as Output from "alchemy/Output";
 import { Effect, Redacted } from "effect";
+import { namedOrganizationsSetting, type NamedOrganizations } from "@executor-js/sdk/core";
+import { appsPlatformRoleSetting } from "./organization-route.ts";
+import { appsSettingsKey } from "./apps-settings-key.ts";
 import { AppDomainController } from "./app-domain-controller-worker.ts";
 import { AppsControl } from "./apps-control-worker.ts";
-import {
-  AppsBuilder,
-  AppsCapabilities,
-  AppsHost,
-  AppsPlatformBucket,
-  recheckAfterForTestSetting,
-  recoveryHoldForTest,
-} from "./apps-platform.ts";
+import { AppsBuilder, AppsCapabilities, AppsHost, AppsPlatformBucket } from "./apps-platform.ts";
 
 interface Bindable {
   readonly bind: (
@@ -33,23 +29,9 @@ export const bindAppsPlatform = (targets: {
     const builder = yield* AppsBuilder;
     const bucket = yield* AppsPlatformBucket;
     const auth = (yield* Random("AppsHostAuth", { bytes: 32 })).text;
-    const settingsKey = (yield* Random("AppsSettingsKey", { bytes: 32 })).text;
-    const recoveryHold = yield* Effect.orDie(recoveryHoldForTest);
-    const recheckAfter = yield* Effect.orDie(recheckAfterForTestSetting);
+    const settingsKey = Redacted.value(yield* appsSettingsKey.pipe(Effect.orDie));
     for (const target of targets.controlPlane) {
       const worker = bindable(target);
-      if (recoveryHold !== undefined)
-        yield* worker.bind`RecoveryHoldForTest`({
-          bindings: [
-            { type: "plain_text", name: "RECOVERY_HOLD_FOR_TEST_MS", text: String(recoveryHold) },
-          ],
-        });
-      if (recheckAfter !== undefined)
-        yield* worker.bind`RecheckAfterForTest`({
-          bindings: [
-            { type: "plain_text", name: "RECHECK_AFTER_FOR_TEST_MS", text: String(recheckAfter) },
-          ],
-        });
       yield* worker.bind`${host}`({
         bindings: [{ type: "service", name: "APPS_HOST", service: host.workerName }],
       });
@@ -75,7 +57,7 @@ export const bindAppsPlatform = (targets: {
           {
             type: "secret_text",
             name: "APPS_SETTINGS_KEY",
-            text: settingsKey.pipe(Output.map((value) => Redacted.value(value))),
+            text: settingsKey,
           },
         ],
       });
@@ -92,19 +74,13 @@ export const bindAppsPlatform = (targets: {
           },
         ],
       });
-    if (targets.appsControl !== undefined && recheckAfter !== undefined)
-      yield* bindable(targets.appsControl).bind`RecheckAfterForTest`({
-        bindings: [
-          { type: "plain_text", name: "RECHECK_AFTER_FOR_TEST_MS", text: String(recheckAfter) },
-        ],
-      });
     if (targets.appsControl !== undefined)
       yield* bindable(targets.appsControl).bind`AppsSettingsKey`({
         bindings: [
           {
             type: "secret_text",
             name: "APPS_SETTINGS_KEY",
-            text: settingsKey.pipe(Output.map((value) => Redacted.value(value))),
+            text: settingsKey,
           },
         ],
       });
@@ -127,4 +103,59 @@ export const bindAppsPlatform = (targets: {
         bindings: [{ type: "service", name: "APPS_CONTROL", service: control.workerName }],
       });
     }
+  });
+
+export const bindNamedOrganizations = (targets: {
+  readonly named: NamedOrganizations & { readonly kind: "named" };
+  readonly forwards: ReadonlyArray<{
+    readonly front: unknown;
+    readonly twin: { readonly workerName: unknown };
+    readonly binding: string;
+  }>;
+  readonly sessions: ReadonlyArray<{
+    readonly front: unknown;
+    readonly twin: { readonly workerName: unknown };
+    readonly binding: string;
+    readonly className: string;
+    readonly roles: { readonly front: unknown };
+  }>;
+  readonly listed: ReadonlyArray<unknown>;
+}) =>
+  Effect.gen(function* () {
+    const list = targets.named.ids.join(",");
+    const fronts = [
+      ...targets.forwards.map((forward) => forward.front),
+      ...targets.sessions.map((session) => session.roles.front),
+    ];
+    const twins = [
+      ...targets.forwards.map((forward) => forward.twin),
+      ...targets.sessions.map((session) => session.twin),
+    ];
+    for (const worker of [...fronts, ...twins, ...targets.listed])
+      yield* bindable(worker).bind`NamedOrganizations`({
+        bindings: [{ type: "plain_text", name: namedOrganizationsSetting, text: list }],
+      });
+    for (const [workers, role] of [
+      [fronts, "front"],
+      [twins, "twin"],
+    ] as const)
+      for (const worker of workers)
+        yield* bindable(worker).bind`AppsPlatformRole`({
+          bindings: [{ type: "plain_text", name: appsPlatformRoleSetting, text: role }],
+        });
+    for (const forward of targets.forwards)
+      yield* bindable(forward.front).bind`${forward.twin}`({
+        bindings: [{ type: "service", name: forward.binding, service: forward.twin.workerName }],
+      });
+    for (const session of targets.sessions)
+      yield* bindable(session.front).bind`${session.twin}Sessions`({
+        bindings: [
+          {
+            type: "durable_object_namespace",
+            name: session.binding,
+            className: session.className,
+            scriptName: session.twin.workerName,
+          },
+        ],
+      });
   });

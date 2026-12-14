@@ -26,7 +26,10 @@ export type WorkerName =
   | "apps-host"
   | "apps-builder"
   | "apps-capabilities"
-  | "apps-control";
+  | "apps-control"
+  | "api-apps"
+  | "mcp-server-apps"
+  | "app-pages-apps";
 
 const appsPlatformUploadBudgets: Partial<Record<WorkerName, number>> = {
   "mcp-server": 3_800_000,
@@ -48,6 +51,22 @@ const uploadBudgets: Record<WorkerName, number> = {
   "apps-builder": 2_000_000,
   "apps-capabilities": 1_500_000,
   "apps-control": 5_000_000,
+  "api-apps": 6_000_000,
+  "mcp-server-apps": 3_800_000,
+  "app-pages-apps": 2_700_000,
+};
+
+export const budgetedWorkers = Object.keys(uploadBudgets) as ReadonlyArray<WorkerName>;
+
+export const unmeasuredBudgetedWorkers: Partial<Record<WorkerName, string>> = {
+  "apps-control":
+    "Bundled by alchemy deploy directly; its bindings trigger npm vendor-set publishing during stack evaluation.",
+  "apps-host":
+    "Bundled by alchemy deploy directly; its platform assets trigger npm vendor-set publishing during stack evaluation.",
+  "apps-builder":
+    "Bundled by alchemy deploy directly; its platform assets trigger npm vendor-set publishing during stack evaluation.",
+  "apps-capabilities":
+    "Bundled by alchemy deploy directly; its platform assets trigger npm vendor-set publishing during stack evaluation.",
 };
 
 type OutputBundle = Record<
@@ -68,7 +87,7 @@ type OutputBundle = Record<
 
 export const uploadedModulesPlugin = "executor-uploaded-modules";
 
-const uploadedModules = (worker: WorkerName) => ({
+const uploadedModules = (worker: WorkerName, appsPlatform = false) => ({
   name: uploadedModulesPlugin,
   async generateBundle(options: { readonly dir?: string }, bundle: OutputBundle) {
     const reach = (dynamic: boolean) => {
@@ -123,7 +142,7 @@ const uploadedModules = (worker: WorkerName) => ({
       worker,
       bytes,
       budget:
-        (appsPlatformOn() ? appsPlatformUploadBudgets[worker] : undefined) ?? uploadBudgets[worker],
+        (appsPlatform ? appsPlatformUploadBudgets[worker] : undefined) ?? uploadBudgets[worker],
       staticBytes,
       sources: Object.fromEntries([...sources].toSorted((a, b) => b[1] - a[1])),
       modules: Object.fromEntries([...modules].toSorted(([a], [b]) => a.localeCompare(b))),
@@ -167,20 +186,6 @@ const sentryArtifacts = (worker: WorkerName) => ({
     ),
 });
 
-export const localTestModules: ReadonlyArray<readonly [passThrough: string, hook: string]> = [
-  ["mcp-interaction-faults.ts", "mcp-interaction-faults-local.ts"],
-];
-
-const localTestHooks = () => {
-  const directory = new URL(".", import.meta.url);
-  return Object.fromEntries(
-    localTestModules.map(([passThrough, hook]) => [
-      fileURLToPath(new URL(passThrough, directory)),
-      fileURLToPath(new URL(hook, directory)),
-    ]),
-  );
-};
-
 export const appsPlatformSwaps: Partial<
   Record<WorkerName, ReadonlyArray<readonly [original: string, variant: string]>>
 > = {
@@ -202,12 +207,32 @@ export const appsPlatformSwaps: Partial<
   ],
   "app-pages": [["served-request.ts", "served-request-apps.ts"]],
   "apps-control": [["executor.ts", "executor-apps.ts"]],
+  "api-apps": [
+    ["product-services.ts", "product-services-apps.ts"],
+    ["executor.ts", "executor-apps.ts"],
+    ["../implementation/api.ts", "../implementation/api-apps.ts"],
+    ["../contracts/api.ts", "../contracts/api-apps.ts"],
+    [
+      "../../../../../packages/app-source/src/implementation/cloudflare-git.ts",
+      "../../../../../packages/app-source/src/implementation/cloudflare-git-apps.ts",
+    ],
+  ],
+  "mcp-server-apps": [
+    ["product-services.ts", "product-services-apps.ts"],
+    ["executor.ts", "executor-apps.ts"],
+    ["../contracts/api.ts", "../contracts/api-apps.ts"],
+  ],
+  "app-pages-apps": [["served-request.ts", "served-request-apps.ts"]],
   authoring: [
     ["../../.generated/executor-authoring.json", "../../.generated/executor-authoring-apps.json"],
   ],
 };
 
-const appsPlatformOn = () => process.env.EXECUTOR_APPS_PLATFORM === "true";
+const twinWorkers: ReadonlySet<WorkerName> = new Set([
+  "api-apps",
+  "mcp-server-apps",
+  "app-pages-apps",
+]);
 
 const appsPlatformAliases = (worker: WorkerName) => {
   const directory = new URL(".", import.meta.url);
@@ -221,23 +246,14 @@ const appsPlatformAliases = (worker: WorkerName) => {
 
 export const workerBuild = (
   worker: WorkerName,
-  options: { readonly localTestHooks?: boolean } = {},
-): NonNullable<WorkerProps["build"]> =>
-  worker === "compiler"
-    ? { output: { plugins: [uploadedModules(worker)] } }
+  options: { readonly appsPlatform?: boolean } = {},
+): NonNullable<WorkerProps["build"]> => {
+  const appsPlatform = options.appsPlatform === true || twinWorkers.has(worker);
+  return worker === "compiler"
+    ? { output: { plugins: [uploadedModules(worker, appsPlatform)] } }
     : {
-        ...(options.localTestHooks === true ||
-        (appsPlatformOn() && appsPlatformSwaps[worker] !== undefined)
-          ? {
-              input: {
-                resolve: {
-                  alias: {
-                    ...(options.localTestHooks === true ? localTestHooks() : {}),
-                    ...(appsPlatformOn() ? appsPlatformAliases(worker) : {}),
-                  },
-                },
-              },
-            }
+        ...(appsPlatform && appsPlatformSwaps[worker] !== undefined
+          ? { input: { resolve: { alias: appsPlatformAliases(worker) } } }
           : {}),
         output: {
           entryFileNames: `${worker}-[name].js`,
@@ -254,10 +270,14 @@ export const workerBuild = (
           keepNames: false,
           sourcemap: "hidden",
           plugins: [
-            uploadedModules(worker),
-            ...(worker === "api" || worker === "app-pages" || worker === "mcp-server"
+            uploadedModules(worker, appsPlatform),
+            ...(worker === "api" ||
+            worker === "app-pages" ||
+            worker === "mcp-server" ||
+            twinWorkers.has(worker)
               ? [sentryArtifacts(worker)]
               : []),
           ],
         },
       };
+};

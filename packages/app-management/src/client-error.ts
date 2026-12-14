@@ -31,6 +31,17 @@ export class SourceRejected extends Schema.TaggedError<SourceRejected>()("Source
   paths: Schema.Array(Schema.String),
 }) {}
 
+export class DomainClaimRefused extends Schema.TaggedError<DomainClaimRefused>()(
+  "DomainClaimRefused",
+  {
+    domain: Schema.String,
+    reason: Schema.String,
+    message: Schema.String,
+    expectedDid: Schema.optional(Schema.String),
+    actualDid: Schema.optional(Schema.String),
+  },
+) {}
+
 export class LoginFailed extends Schema.TaggedError<LoginFailed>()("LoginFailed", {
   reason: Schema.Literals([
     "host",
@@ -42,6 +53,11 @@ export class LoginFailed extends Schema.TaggedError<LoginFailed>()("LoginFailed"
     "storage",
   ]),
 }) {}
+
+export class SignOutUnconfirmed extends Schema.TaggedError<SignOutUnconfirmed>()(
+  "SignOutUnconfirmed",
+  { host: Schema.String },
+) {}
 
 export class SignInStateInvalid extends Schema.TaggedError<SignInStateInvalid>()(
   "SignInStateInvalid",

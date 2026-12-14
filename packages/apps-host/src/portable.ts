@@ -53,7 +53,12 @@ export {
   type BuiltPage,
 } from "./node/page-build.ts";
 export { PageStore, localPageStore, routePageRequest } from "./node/page-serve.ts";
-export { appsHostBackend, askFirst, newFormatApproval } from "./node/gateway.ts";
+export {
+  appsHostBackend,
+  appsHostNativeApps,
+  askFirst,
+  newFormatApproval,
+} from "./node/gateway.ts";
 export { makeNewFormatAccounts, onePersonHost, type Membership } from "./node/accounts.ts";
 export type {
   PagesAccess,
@@ -61,12 +66,7 @@ export type {
   PagesPerson,
   PagesRequest,
 } from "./contracts/pages-access.ts";
-export {
-  endLinksAfterDeparture,
-  losingUnlinkRingsForTest,
-  makeDoorbell,
-  type Doorbell,
-} from "./node/account-events.ts";
+export { endLinksAfterDeparture, makeDoorbell, type Doorbell } from "./node/account-events.ts";
 export {
   APPS_HOST_READ_FAILS_FOR_TEST,
   appsHostForwarder,
@@ -75,18 +75,11 @@ export {
   versionedInToday,
   type AppAddressAccess,
 } from "./node/forward.ts";
-export {
-  appsHostPassThrough,
-  passThroughPath,
-  passThroughRefusal,
-  type PassThroughRequest,
-} from "./node/pass-through.ts";
 export { appsHostUiIcon, appsHostUiPages, type UiPages } from "./node/page-view.ts";
 export {
   defaultCallLimits,
   defaultDeployLimits,
   defaultFileLimits,
-  cloudHostLimits,
   defaultHostLimits,
   defaultPublicRateLimits,
   loadedCodeLimitBytes,
@@ -144,6 +137,7 @@ export { withRequestLookups } from "./node/request-deployments.ts";
 export {
   AppEventsNotRecorded,
   type AppEventsRecorded,
+  declaredEventTypes,
   newFormatDeclared,
   recordAppEvents,
 } from "./node/events-sink.ts";

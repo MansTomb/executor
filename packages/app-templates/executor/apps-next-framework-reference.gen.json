@@ -1,6 +1,6 @@
 {
  "version": "2.0.0-next.4",
- "digest": "b53a53b2c0ff0810c80785096869aa3cde70f716bf122a5802c8db8bb3b6f894",
+ "digest": "a357018c37b5738214c7cac15dfade893a8994f23cd3b9b2b6f7b927b07e67ff",
  "entries": [
   {
    "symbol": "apps.Access.AccessDeclaration",
@@ -390,6 +390,21 @@
    ]
   },
   {
+   "symbol": "apps.Accounts.notedRead",
+   "kind": "function",
+   "summary": "Note `names` as read by the enclosing {@link accountsReadBy}, for work that read them on behalf\nof this request elsewhere, such as a listing shared with other requests of the same caller.",
+   "signatures": [
+    "(names: ReadonlyArray<string>): Effect.Effect<void>"
+   ],
+   "tags": [],
+   "docs": "accounts.md",
+   "source": "packages/apps-next/src/Accounts.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
    "symbol": "apps.Accounts.NotLinked",
    "kind": "class",
    "summary": "The owner has not linked this account to the app. `url` is the page where\nthey link it: an agent shows it to the person.",
@@ -654,6 +669,20 @@
    ]
   },
   {
+   "symbol": "apps.McpServer.CatalogEvent",
+   "kind": "type",
+   "summary": "An event a catalog lists for `events/list`, in the MCP events extension's shape.",
+   "signatures": [],
+   "definition": "export interface CatalogEvent {\n  readonly name: string;\n  readonly title?: string | undefined;\n  readonly description?: string | undefined;\n  readonly delivery: ReadonlyArray<string>;\n  readonly inputSchema: Readonly<Record<string, unknown>>;\n  readonly payloadSchema?: Readonly<Record<string, unknown>> | undefined;\n  readonly _meta?: Readonly<Record<string, unknown>> | undefined;\n}",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
    "symbol": "apps.McpServer.clientCapabilities",
    "kind": "value",
    "summary": "",
@@ -815,6 +844,57 @@
    ]
   },
   {
+   "symbol": "apps.McpServer.eventCatalog",
+   "kind": "function",
+   "summary": "Serve events the server reads on each request, beside those registered with {@link events},\nwith the rules of {@link toolCatalog}: registered events come first and keep their names (a\ncatalog event of the same name is left out), catalogs are asked in order, `events/subscribe`\nand `events/unsubscribe` never list, and all run in the request, after Effect has admitted it.\nRegistered events are delivered by Executor; a catalog's are subscribed to through it.",
+   "signatures": [
+    "<R>(catalog: EventCatalog<R>): Layer.Layer<never, never, ToolCatalogs | Exclude<R, RequestServices>>"
+   ],
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [
+    "apps.McpServer.EventCatalog",
+    "apps.McpServer.ToolCatalogs"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.McpServer.EventCatalog",
+   "kind": "type",
+   "summary": "Events a server reads on each request, for {@link eventCatalog}: events another system\ndelivers itself, such as a proxied remote MCP server's. `list` returns those the current\nrequest is served. `subscribe` and `unsubscribe` answer for an event the catalog serves, and\nreturn `undefined` for any other, without listing.",
+   "signatures": [],
+   "definition": "export interface EventCatalog<R = never> {\n  readonly list: Effect.Effect<ReadonlyArray<CatalogEvent>, McpSchema.McpErrorBase, R>;\n  readonly subscribe: (\n    request: EventSubscribeRequest,\n  ) => Effect.Effect<EventGrant | undefined, McpSchema.McpErrorBase, R>;\n  readonly unsubscribe: (\n    request: EventUnsubscribeRequest,\n  ) => Effect.Effect<true | undefined, McpSchema.McpErrorBase, R>;\n}",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [
+    "apps.McpServer.CatalogEvent",
+    "apps.McpServer.EventGrant",
+    "apps.McpServer.EventSubscribeRequest",
+    "apps.McpServer.EventUnsubscribeRequest"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.McpServer.EventGrant",
+   "kind": "type",
+   "summary": "What a catalog grants for `events/subscribe`.",
+   "signatures": [],
+   "definition": "export interface EventGrant {\n  readonly id: string;\n  readonly refreshBefore: string | null;\n  readonly cursor: string | null;\n  readonly truncated?: boolean | undefined;\n}",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
    "symbol": "apps.McpServer.EventNotRegistered",
    "kind": "type",
    "summary": "An emit of an event the server does not register with {@link events}.",
@@ -855,6 +935,34 @@
    "related": [
     "apps.McpServer.ToolCatalogs"
    ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.McpServer.EventSubscribeRequest",
+   "kind": "type",
+   "summary": "An `events/subscribe` request, as the MCP events extension writes one.",
+   "signatures": [],
+   "definition": "export interface EventSubscribeRequest {\n  readonly name: string;\n  readonly arguments?: Readonly<Record<string, unknown>> | undefined;\n  readonly delivery: { readonly mode: \"webhook\"; readonly url: string; readonly secret: string };\n  readonly ttlMs?: number | null | undefined;\n}",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.McpServer.EventUnsubscribeRequest",
+   "kind": "type",
+   "summary": "An `events/unsubscribe` request: the subscription's key, without the secret.",
+   "signatures": [],
+   "definition": "export interface EventUnsubscribeRequest {\n  readonly name: string;\n  readonly arguments?: Readonly<Record<string, unknown>> | undefined;\n  readonly delivery: { readonly mode: \"webhook\"; readonly url: string };\n}",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/McpServer.ts",
+   "related": [],
    "examples": [
     "template"
    ]
@@ -1438,7 +1546,7 @@
    "kind": "type",
    "summary": "Tools a server reads on each request, for {@link toolCatalog}.\n\n`list` returns the tools the current request is served. `call` runs the\nnamed tool with its arguments, or returns `undefined` when the request is\nserved no tool of that name; it does not depend on `list`.",
    "signatures": [],
-   "definition": "export interface ToolCatalog<R = never> {\n  /**\n   * How a failed listing names this catalog to Executor, beside the tools the others listed.\n   * Default: `catalog-<n>`, its position among the server's catalogs. A part's own failure\n   * data (`data.prefix`) names it first.\n   */\n  readonly name?: string | undefined;\n  readonly list: Effect.Effect<ReadonlyArray<McpSchema.Tool>, McpSchema.McpErrorBase, R>;\n  readonly call: (\n    name: string,\n    args: Readonly<Record<string, unknown>>,\n  ) => Effect.Effect<\n    McpSchema.CallToolResult | McpSchema.InputRequired | undefined,\n    McpSchema.InternalError | McpSchema.InvalidParams,\n    R\n  >;\n  /**\n   * Whether a person is asked before the named tool runs with these arguments:\n   * `\"ask\"`, `\"allow\"`, or `null` for the host's default; `undefined` when the\n   * request is served no tool of that name. Answers Executor's\n   * `executor/approval`, asked before the call, as the caller; it never runs\n   * the tool. Either the plain answer or a {@link DecidedApproval} is\n   * accepted: a catalog that lists `io.executor/revision` answers the latter,\n   * naming the revision it decided on, so Executor calls exactly that\n   * revision, now or once a person approves.\n   */\n  readonly approval?:\n    | ((\n        name: string,\n        args: Readonly<Record<string, unknown>>,\n      ) => Effect.Effect<ApprovalAnswer | DecidedApproval | null | undefined, never, R>)\n    | undefined;\n  /**\n   * One tool's full record without listing, or `undefined` when the request is\n   * served no tool of that name. With it, Executor's own listings carry this\n   * catalog's tools as summaries (name, title, description, annotations, an\n   * object input schema and `_meta[\"io.executor/describe\"]: \"per-tool\"`), and\n   * Executor asks `executor/describe` for a tool's schemas when it needs them.\n   * Other clients still list every tool whole.\n   */\n  readonly describe?:\n    | ((name: string) => Effect.Effect<McpSchema.Tool | undefined, McpSchema.InternalError, R>)\n    | undefined;\n}",
+   "definition": "export interface ToolCatalog<R = never> {\n  /**\n   * How a failed listing names this catalog to Executor, beside the tools the others listed.\n   * Default: `catalog-<n>`, its position among the server's catalogs. A part's own failure\n   * data (`data.prefix`) names it first.\n   */\n  readonly name?: string | undefined;\n  readonly list: Effect.Effect<ReadonlyArray<McpSchema.Tool>, McpSchema.McpErrorBase, R>;\n  readonly call: (\n    name: string,\n    args: Readonly<Record<string, unknown>>,\n  ) => Effect.Effect<\n    McpSchema.CallToolResult | McpSchema.InputRequired | undefined,\n    McpSchema.InternalError | McpSchema.InvalidParams,\n    R\n  >;\n  /**\n   * Whether a person is asked before the named tool runs with these arguments:\n   * `\"ask\"`, `\"allow\"`, or `null` for the host's default; `undefined` when the\n   * request is served no tool of that name. Answers Executor's\n   * `executor/approval`, asked before the call, as the caller; it never runs\n   * the tool. Either the plain answer or a {@link DecidedApproval} is\n   * accepted: a catalog that lists `io.executor/revision` answers the latter,\n   * naming the revision it decided on, so Executor calls exactly that\n   * revision, now or once a person approves.\n   */\n  readonly approval?:\n    | ((\n        name: string,\n        args: Readonly<Record<string, unknown>>,\n      ) => Effect.Effect<ApprovalAnswer | DecidedApproval | null | undefined, never, R>)\n    | undefined;\n  /**\n   * One tool's full record without listing, or `undefined` when the request is\n   * served no tool of that name. With it, Executor's own listings carry this\n   * catalog's tools as summaries (name, title, description, annotations, an\n   * object input schema and `_meta[\"io.executor/describe\"]: \"per-tool\"`), and\n   * Executor asks `executor/describe` for a tool's schemas when it needs them.\n   * Other clients still list every tool whole.\n   */\n  readonly describe?:\n    | ((name: string) => Effect.Effect<McpSchema.Tool | undefined, McpSchema.InternalError, R>)\n    | undefined;\n  /**\n   * The tools `list` answers, read without their schemas, for a catalog with `describe`:\n   * Executor's own listings carry only summaries, so a catalog that keeps its tools' schemas\n   * apart (an OpenAPI document's) answers them without building a schema. Its failures are\n   * `list`'s. Default: `list`.\n   */\n  readonly summaries?:\n    | Effect.Effect<ReadonlyArray<McpSchema.Tool>, McpSchema.McpErrorBase, R>\n    | undefined;\n}",
    "tags": [],
    "docs": "mcp.md",
    "source": "packages/apps-next/src/McpServer.ts",
@@ -1455,7 +1563,7 @@
    "kind": "class",
    "summary": "The catalogs of one server. Only `layerHttpRequestScoped` from `apps` provides it.",
    "signatures": [],
-   "definition": "export class ToolCatalogs extends Context.Service<\n  ToolCatalogs,\n  {\n    readonly entries: Array<RegisteredCatalog>;\n    readonly prompts: Array<RegisteredPromptCatalog>;\n    readonly instructions: Array<RegisteredInstructions>;\n    readonly resources: Array<RegisteredResourceCatalog>;\n    readonly skills: Array<RegisteredSkillCatalog>;\n    readonly prefixes: Array<string | null>;\n    readonly events: Array<Events.Declared>;\n  }\n>()(\"apps/McpServer/ToolCatalogs (provided by McpServer.layerHttpRequestScoped from apps)\") {}",
+   "definition": "export class ToolCatalogs extends Context.Service<\n  ToolCatalogs,\n  {\n    readonly entries: Array<RegisteredCatalog>;\n    readonly prompts: Array<RegisteredPromptCatalog>;\n    readonly instructions: Array<RegisteredInstructions>;\n    readonly resources: Array<RegisteredResourceCatalog>;\n    readonly skills: Array<RegisteredSkillCatalog>;\n    readonly prefixes: Array<string | null>;\n    readonly events: Array<Events.Declared>;\n    readonly eventCatalogs: Array<RegisteredEventCatalog>;\n  }\n>()(\"apps/McpServer/ToolCatalogs (provided by McpServer.layerHttpRequestScoped from apps)\") {}",
    "tags": [],
    "docs": "mcp.md",
    "source": "packages/apps-next/src/McpServer.ts",
@@ -2129,11 +2237,39 @@
    ]
   },
   {
+   "symbol": "apps.RemoteMcp.LISTING_FRESH_FOR_MS",
+   "kind": "value",
+   "summary": "How long a caller's listing of the remote server's tools is answered again without asking it.",
+   "signatures": [],
+   "definition": "const LISTING_FRESH_FOR_MS: 30000",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/RemoteMcp.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.RemoteMcp.MAX_TIMEOUT_MS",
+   "kind": "value",
+   "summary": "The longest `timeoutMs` a part takes: as long as Executor lets a call run.",
+   "signatures": [],
+   "definition": "const MAX_TIMEOUT_MS: number",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/RemoteMcp.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
    "symbol": "apps.RemoteMcp.Options",
    "kind": "type",
    "summary": "",
    "signatures": [],
-   "definition": "export interface Options<R = never> extends Parts.PartOptions<R> {\n  /**\n   * The first segment of every tool's name: `linear` lists `linear.create_issue`. Leave it\n   * out to pass the remote server's names through unchanged, so an MCP App's page can call\n   * back by its own names. One server may have one part without a prefix.\n   */\n  readonly prefix?: string | undefined;\n  /** The remote server's MCP endpoint, which speaks the 2025-11-25 revision. */\n  readonly url: string;\n  /**\n   * How to reach the remote server, run on each request so it is the caller's:\n   * `Effect.map(accounts.user.x.mine, (account) => account.http)` for each member's own\n   * account. `NoSession` (nobody signed in), `NotLinked` and `NeedsReconnection`, from this\n   * effect or from the client's requests, are answered as the details below say. Default:\n   * the app's own `HttpClient`, for an open server.\n   */\n  readonly http?:\n    | Effect.Effect<RemoteHttp, Session.NoSession | Accounts.AccountError, R>\n    | undefined;\n}",
+   "definition": "export interface Options<R = never> extends Parts.PartOptions<R> {\n  /**\n   * The first segment of every tool's name: `linear` lists `linear.create_issue`. Leave it\n   * out to pass the remote server's names through unchanged in this app's own MCP server, so\n   * an MCP App's page talking to that server calls back by its own names. One server may have\n   * one part without a prefix.\n   *\n   * Executor's `/mcp` serves every app on one connection and names each tool\n   * `<app slug>.<name>` (`<app slug>.<prefix>.<name>` with a prefix). It does not resolve a\n   * bare name a page calls back by: a page's `tools/call` does not say which app's page sent\n   * it, so a bare name would reach whichever app has a tool of that name, another app's when\n   * the page's own app has none, and a different one after an install. Through `/mcp` a page\n   * calls back by the full name; a remote page written for its own server's names shows its\n   * results there, and its calls back by a bare name fail as an unknown tool.\n   */\n  readonly prefix?: string | undefined;\n  /**\n   * The remote server's MCP endpoint: Streamable HTTP (2026-07-28 or 2025-11-25), or the event\n   * stream of an HTTP+SSE server.\n   */\n  readonly url: string;\n  /**\n   * How to reach the remote server, run on each request so it is the caller's:\n   * `Effect.map(accounts.user.x.mine, (account) => account.http)` for each member's own\n   * account. `NoSession` (nobody signed in), `NotLinked` and `NeedsReconnection`, from this\n   * effect or from the client's requests, are answered as the details below say. Default:\n   * the app's own `HttpClient`, for an open server.\n   */\n  readonly http?:\n    | Effect.Effect<RemoteHttp, Session.NoSession | Accounts.AccountError, R>\n    | undefined;\n  /**\n   * How long, in milliseconds, one exchange with the remote server may take, its answer read\n   * whole: a listing (all its pages together), a discovery or a tool call. At most\n   * {@link MAX_TIMEOUT_MS}. Default: 30 seconds for a handshake, a discovery or a listing, and\n   * {@link MAX_TIMEOUT_MS} for anything else, as long as Executor lets a call run.\n   */\n  readonly timeoutMs?: number | undefined;\n}",
    "tags": [],
    "docs": "mcp.md",
    "source": "packages/apps-next/src/RemoteMcp.ts",
@@ -2152,7 +2288,7 @@
   {
    "symbol": "apps.RemoteMcp.proxy",
    "kind": "function",
-   "summary": "A part of the app's MCP server that proxies a remote MCP server, read on each\nrequest as the caller. It forwards tools today; other kinds follow.\n\n**Details**\n\n- `tools/list` lists the remote server's tools under `prefix`. With no caller\n  (a member's account and nobody signed in), the listing fails with code\n  {@link CALLER_REQUIRED_CODE} and `data.reason` `\"caller-required\"`, which\n  tells Executor the app's tools differ per member. A caller who has not\n  linked the account, or whose account needs reconnecting, sees none of this\n  part's tools, and the other parts still list.\n- `tools/call` forwards a name under `prefix` to the remote server without\n  listing. With no linked account it answers an error result whose\n  `structuredContent` is `{ _tag: \"NotLinked\" | \"NeedsReconnection\",\n  account, owner, url }`, `url` being the page to link or reconnect the\n  account when Executor gives one.\n- A tool is read-only exactly when the remote server says `readOnlyHint: true`,\n  as in today's format and the MCP specification; `destructiveHint` never\n  makes a tool read-only or not. A tool without a description is described by\n  its title, then its name.\n- Credentials: the part sends what `http` puts on the request. An account's\n  `http` attaches its token and, on a 401, reports it and sends once more\n  with a renewed one. A secret the author places on requests themselves (a\n  header or a query parameter from `account.credential`) gets no such retry:\n  report a refused one with `account.reportRejected(token)`.\n- Redirects: the part follows a 301, 302, 307 or 308 itself, keeping the\n  method and body, when it stays on `url`'s origin, up to three times. One\n  to another origin is not followed: the request fails, and the app's log\n  names the origin it pointed to, so the author can correct `url`. Every\n  request asks Effect's fetch client for `redirect: \"manual\"`, so a member's\n  credential is never sent to another origin. An author's own `http` that\n  does not use Effect's fetch client must keep to that origin itself.\n- Failures: a remote server's failure reaches the caller as a fixed text\n  naming the part and a {@link RemoteFailureKind} read from the HTTP status\n  (`unauthorized`, `forbidden`, `rate_limited`, `unavailable`, `failed`); a\n  failed listing's `data` carries the same `kind`. A JSON-RPC error the\n  remote server answered follows it, as the remote server's own answer to\n  the caller; the HTTP and transport text never does, as it can carry\n  request details.\n- Discovery carries the remote server's instructions, as the caller, after\n  the app's own and only once Effect has answered the discovery: under a\n  `## <prefix>: <title>` heading (`## <prefix>` without a title, `## <title>`\n  or nothing for a part without a prefix). A caller who has not linked the\n  account, or nobody signed in, gets none of them; a remote with no\n  instructions adds nothing. Each part adds at most\n  `McpServer.PART_INSTRUCTIONS_LIMIT` characters, and says what was left out.\n- Revisions: the part asks a remote server for 2026-07-28 first and falls\n  back to 2025-11-25, and remembers which it speaks by its address in the\n  app's `KeyValueStore` for {@link REVISION_LIFETIME_MS}. A handshake that\n  fails as a mismatch (see `mismatched`: Effect refusing the answered version,\n  a JSON-RPC -32022 or -32601, or an HTTP 400, 404, 405, 406 or 415) forgets\n  it and asks again, once; nothing that already reached a tool is sent again.\n- Names: tools registered the ordinary way (`McpServer.toolkit`) come first\n  and keep their names. A name under a part's prefix belongs to that part. A\n  part without a prefix takes every other name. Two parts without a prefix in\n  one server, or two with the same prefix, cannot be told apart at call\n  time, so the app fails to start, saying so.",
+   "summary": "A part of the app's MCP server that proxies a remote MCP server, read on each\nrequest as the caller. It forwards tools, resources, prompts and completions.\n\n**Details**\n\n- `tools/list` lists the remote server's tools under `prefix`. With no caller\n  (a member's account and nobody signed in), the listing fails with code\n  {@link CALLER_REQUIRED_CODE} and `data.reason` `\"caller-required\"`, which\n  tells Executor the app's tools differ per member. A caller who has not\n  linked the account, or whose account needs reconnecting, sees none of this\n  part's tools, and the other parts still list.\n- `tools/call` forwards a name under `prefix` to the remote server without\n  listing. With no linked account it answers an error result whose\n  `structuredContent` is `{ _tag: \"NotLinked\" | \"NeedsReconnection\",\n  account, owner, url }`, `url` being the page to link or reconnect the\n  account when Executor gives one.\n- A tool is read-only exactly when the remote server says `readOnlyHint: true`,\n  as in today's format and the MCP specification; `destructiveHint` never\n  makes a tool read-only or not. A tool without a description is described by\n  its title, then its name.\n- Credentials: the part sends what `http` puts on the request. An account's\n  `http` attaches its token and, on a 401, reports it and sends once more\n  with a renewed one. A secret the author places on requests themselves (a\n  header or a query parameter from `account.credential`) gets no such retry:\n  report a refused one with `account.reportRejected(token)`.\n- Redirects: the part follows a 301, 302, 307 or 308 itself, keeping the\n  method and body, when it stays on `url`'s origin, up to three times. One\n  to another origin is not followed: the request fails, and the app's log\n  names the origin it pointed to, so the author can correct `url`. Every\n  request asks Effect's fetch client for `redirect: \"manual\"`, so a member's\n  credential is never sent to another origin. An author's own `http` that\n  does not use Effect's fetch client must keep to that origin itself.\n- Failures: a remote server's failure reaches the caller as a fixed text\n  naming the part and a {@link RemoteFailureKind} read from the HTTP status\n  (`unauthorized`, `forbidden`, `rate_limited`, `unavailable`, `failed`); a\n  failed listing's `data` carries the same `kind`. A JSON-RPC error the\n  remote server answered follows it, as the remote server's own answer to\n  the caller; the HTTP and transport text never does, as it can carry\n  request details.\n- Discovery carries the remote server's instructions, as the caller, after\n  the app's own and only once Effect has answered the discovery: under a\n  `## <prefix>: <title>` heading (`## <prefix>` without a title, `## <title>`\n  or nothing for a part without a prefix). For an open server (no `http`)\n  they are kept once for everyone, nobody signed in included. Otherwise a\n  caller who has not linked the account, or nobody signed in, gets none of\n  them; a remote with no instructions adds nothing. Each part adds at most\n  `McpServer.PART_INSTRUCTIONS_LIMIT` characters, and says what was left out.\n- Listing: listings by the same caller (the member, or anyone for an open\n  server) that arrive while one runs share it, and one that stops waiting\n  does not fail the others. Its answer is given again for\n  {@link LISTING_FRESH_FOR_MS}, each member's apart. The tools a caller was\n  last listed are kept in the app's `KeyValueStore`, once per content, so\n  Executor's own listing gets summaries and `executor/describe` answers a\n  tool's whole record from what was listed.\n- Sessions: a 2025-11-25 remote's session is kept open per caller while the\n  app's copy runs, so a call is one request; a session the remote answers 404\n  is opened again and the call sent once more, and a call the caller stops\n  waiting for is cancelled with `notifications/cancelled`.\n- Deadlines: `timeoutMs` bounds every exchange with the remote server;\n  without it a handshake, discovery or listing may take 30 seconds, and\n  anything else {@link MAX_TIMEOUT_MS}.\n- Revisions: the part asks a remote server for 2026-07-28 first and falls\n  back to 2025-11-25, and remembers which it speaks by its address in the\n  app's `KeyValueStore` for {@link REVISION_LIFETIME_MS}. A handshake that\n  fails as a mismatch (see `mismatched`: Effect refusing the answered version,\n  a JSON-RPC -32022 or -32601, or an HTTP 400, 404, 405, 406 or 415) forgets\n  it and asks again, once; nothing that already reached a tool is sent again.\n  A remote whose 2025-11-25 handshake fails with a 404 or 405 is then spoken\n  to over the HTTP+SSE transport of 2024-11-05 (its event stream at `url`,\n  messages posted to the address it names on `url`'s origin), remembered the\n  same way, for every kind the part forwards.\n- Requests from the remote mid-call (`elicitation/create`,\n  `sampling/createMessage`, `roots/list`): a part declares none of them and\n  answers each at once that it cannot be answered there; only a 2026-07-28\n  remote's `input_required` reaches the caller. When the call then fails, the\n  caller's error says why first.\n- Skills: the remote's skills (the MCP Skills extension) are served by the\n  app's server, every file checked against the remote's digest. Under a\n  prefix each is renamed into the part's namespace, the prefix in the Agent\n  Skills name alphabet: `refunds` under `Acme_Billing` is\n  `acme-billing-refunds`, its directory and its `SKILL.md` frontmatter `name`\n  with it, so two parts that serve one skill name stay apart.\n- Events: a 2026-07-28 remote's webhook events are listed under `prefix`,\n  and `events/subscribe` and `events/unsubscribe` reach it under its own\n  names with the delivery the subscriber (Executor) gives.\n- Names: tools registered the ordinary way (`McpServer.toolkit`) come first\n  and keep their names. A name under a part's prefix belongs to that part. A\n  part without a prefix takes every other name. Two parts without a prefix in\n  one server, or two with the same prefix, cannot be told apart at call\n  time, so the app fails to start, saying so.",
    "signatures": [
     "<R = never>(options: Options<R>): Layer.Layer<never, never, McpServer.ToolCatalogs | HttpClient.HttpClient | KeyValueStore.KeyValueStore | R>"
    ],
@@ -2225,6 +2361,22 @@
    "docs": "mcp.md",
    "source": "packages/apps-next/src/RemoteMcp.ts",
    "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps.RemoteMcp.RemoteTransport",
+   "kind": "type",
+   "summary": "How a part speaks to a remote server: one of {@link remoteRevisions} over Streamable HTTP, or\n`\"sse\"`, the HTTP+SSE transport of revision 2024-11-05 that older servers still serve (a `GET`\nthat streams the address to `POST` messages to, then every answer).",
+   "signatures": [],
+   "definition": "export type RemoteTransport = RemoteRevision | \"sse\";",
+   "tags": [],
+   "docs": "mcp.md",
+   "source": "packages/apps-next/src/RemoteMcp.ts",
+   "related": [
+    "apps.RemoteMcp.RemoteRevision"
+   ],
    "examples": [
     "template"
    ]
@@ -2963,9 +3115,9 @@
   {
    "symbol": "apps/entry.EntryOptions",
    "kind": "type",
-   "summary": "The source of a new-format app's bundle entry: the one module the build\nstep bundles. The platform's build and `testing/build.ts` both call this, so\nthe entry cannot drift from the runtime. No runtime imports: callable from\nNode and from inside workerd.\n\nThe app's module is read for its `app` export alone (`appFrom`). The entry\nexports what the contract names: `App` (the Durable Object class) and a\ndefault `WorkerEntrypoint` (`describe()`).",
+   "summary": "The source of a new-format app's bundle entry: the one module the build\nstep bundles. The platform's build and `testing/build.ts` both call this, so\nthe entry cannot drift from the runtime. No runtime imports: callable from\nNode and from inside workerd.\n\nThe app's module is read for its `app` export alone (`appFrom`). The entry\nexports what the contract names: a default, stateless `WorkerEntrypoint`\n(`AppEntrypoint`).",
    "signatures": [],
-   "definition": "export interface EntryOptions {\n  /** File names in the app's `migrations/` folder (`0001_name.sql` or `.ts`); others are ignored. */\n  readonly migrations: ReadonlyArray<string>;\n  /** The version of `apps` the app is built with. */\n  readonly appsVersion: string;\n  /** The version of `effect` bundled with the app. */\n  readonly effectVersion: string;\n  /** The app's server module, relative to the app's root. Default `./index.ts`. */\n  readonly appModule?: string | undefined;\n  /** Where `apps/runtime` resolves from. Default `apps/runtime`. */\n  readonly runtimeModule?: string | undefined;\n  /** Runtime options passed to `makeApp`, as JSON. */\n  readonly runtimeOptions?: Readonly<Record<string, unknown>> | undefined;\n}",
+   "definition": "export interface EntryOptions {\n  /** File names in the app's `migrations/` folder (`0001_name.sql` or `.ts`); others are ignored. */\n  readonly migrations: ReadonlyArray<string>;\n  /** The version of `apps` the app is built with. */\n  readonly appsVersion: string;\n  /** The version of `effect` bundled with the app. */\n  readonly effectVersion: string;\n  /** The app's server module, relative to the app's root. Default `./index.ts`. */\n  readonly appModule?: string | undefined;\n  /** Where `apps/runtime` resolves from. Default `apps/runtime`. */\n  readonly runtimeModule?: string | undefined;\n  /** Runtime options passed to `makeEntrypoint`, as JSON. */\n  readonly runtimeOptions?: Readonly<Record<string, unknown>> | undefined;\n}",
    "tags": [],
    "docs": "deploy.md",
    "source": "packages/apps-next/src/entry.ts",
@@ -3068,7 +3220,7 @@
   {
    "symbol": "apps/graphql.GraphQl.tools",
    "kind": "function",
-   "summary": "A part of the app's MCP server serving a GraphQL endpoint's root fields as\ntools, read as the caller. Merge it beside the app's toolkits under\n`McpServer.layerHttpRequestScoped`.\n\n**Details**\n\n- A tool's input is `{ arguments, select? }`: `arguments` are the field's\n  arguments, and `select` the fields to return for an object result (by\n  default its scalar fields). A query is read-only and a mutation is not.\n- The endpoint is introspected at a listing, as the caller, and its catalog\n  kept in the app's `KeyValueStore`: per member when `http` gives the\n  caller's client, once for the app otherwise. A listing within\n  {@link FRESH_FOR_MS} of the last introspection reads the kept catalog;\n  after that it introspects again, and when that fails a catalog under\n  {@link STALE_FOR_MS} older still lists.\n- A call never introspects: it reads its field from the kept catalog, so a\n  caller whose catalog has not been listed is told so.\n- With no caller (a member's account and nobody signed in), a listing fails\n  with code {@link CALLER_REQUIRED_CODE}. A caller who has not linked the\n  account sees none of this part's tools, and a call answers `NotLinked`, with the page where the account is linked.\n- Redirects: a 301, 302, 307 or 308 on `url`'s origin is followed, keeping\n  method and body, up to three times. One to another origin is not\n  followed, so a member's credential never leaves `url`'s origin; the app's\n  log names the origin it pointed to.\n- Failures: an HTTP failure reaches the caller as a fixed text naming the\n  part and a kind read from the status (`unauthorized`, `forbidden`,\n  `rate_limited`, `unavailable`, `rejected`, or `failed` with no status). The `errors` the endpoint\n  answered are its answer to the caller, and reach them bounded: an error\n  result whose `structuredContent` holds `errors` and any partial `data`.",
+   "summary": "A part of the app's MCP server serving a GraphQL endpoint's root fields as\ntools, read as the caller. Merge it beside the app's toolkits under\n`McpServer.layerHttpRequestScoped`.\n\n**Details**\n\n- A tool's input is `{ arguments, select? }`: `arguments` are the field's\n  arguments, and `select` the fields to return for an object result (by\n  default its scalar fields). A query is read-only and a mutation is not.\n- The endpoint is introspected at a listing, as the caller, and its catalog\n  kept in the app's `KeyValueStore`: per member when `http` gives the\n  caller's client, once for the app otherwise. A listing within\n  {@link FRESH_FOR_MS} of the last introspection reads the kept catalog;\n  after that it introspects again, and when that fails a catalog under\n  {@link STALE_FOR_MS} older still lists. Listings for the same member (or\n  the app) that arrive while an introspection runs share it, and one that\n  stops waiting does not fail the others. Members whose endpoint answers the\n  same schema keep one copy of it.\n- Executor's own listing gets summaries, and asks `executor/describe` for a\n  tool's input schema; other clients list whole tools.\n- A tool's input schema holds the input types its arguments reach, under\n  `$defs`. One past 512 KiB, and then the largest until all fit in 8 MiB,\n  name their input object arguments by GraphQL type instead, and a warning\n  names those tools: every field stays listed and callable.\n- A call never introspects: it reads its field from the kept catalog, so a\n  caller whose catalog has not been listed is told so.\n- With no caller (a member's account and nobody signed in), a listing fails\n  with code {@link CALLER_REQUIRED_CODE}. A caller who has not linked the\n  account sees none of this part's tools, and a call answers `NotLinked`, with the page where the account is linked.\n- Redirects: a 301, 302, 307 or 308 on `url`'s origin is followed, keeping\n  method and body, up to three times. One to another origin is not\n  followed, so a member's credential never leaves `url`'s origin; the app's\n  log names the origin it pointed to.\n- Failures: an HTTP failure reaches the caller as a fixed text naming the\n  part and a kind read from the status (`unauthorized`, `forbidden`,\n  `rate_limited`, `unavailable`, `rejected`, or `failed` with no status). The `errors` the endpoint\n  answered are its answer to the caller, and reach them bounded: an error\n  result whose `structuredContent` holds `errors` and any partial `data`.",
    "signatures": [
     "<R = never>(options: Options<R>): Layer.Layer<never, never, McpServer.ToolCatalogs | HttpClient.HttpClient | KeyValueStore.KeyValueStore | R>"
    ],
@@ -3118,7 +3270,7 @@
    "kind": "type",
    "summary": "",
    "signatures": [],
-   "definition": "export interface Options<R = never> extends Parts.PartOptions<R> {\n  /**\n   * The first segment of every tool's name: `stripe` lists `stripe.GetCustomers`. Leave it\n   * out to list operations under their own names. One server may have one part without a\n   * prefix.\n   */\n  readonly prefix?: string | undefined;\n  /** What these tools are for, in a sentence. It heads the part where tools are listed. */\n  readonly description: string;\n  readonly source: Source;\n  /**\n   * The origin, or origins, every request goes to: `https://api.stripe.com`. Operations whose\n   * server is elsewhere are left out, and nothing is ever sent anywhere else.\n   */\n  readonly allowedOrigin: string | ReadonlyArray<string>;\n  /**\n   * How to reach the API, run on each request so it is the caller's:\n   * `Effect.map(accounts.user.x.mine, (account) => account.http)` for each member's own\n   * account. Default: the app's own `HttpClient`, for an open API.\n   */\n  readonly http?:\n    | Effect.Effect<RemoteHttp, Session.NoSession | Accounts.AccountError, R>\n    | undefined;\n  /** JSON Pointer edits applied to the document before it is compiled, to fix a poor one. */\n  readonly patches?: ReadonlyArray<Patch> | undefined;\n  /** Put between every operation's server and its path. */\n  readonly pathPrefix?: string | undefined;\n  /** The server every operation is called on, in place of the document's own `servers`. */\n  readonly baseUrl?: string | undefined;\n  /**\n   * How long a `{ url }` document is used before a listing fetches it again, inside that\n   * listing's request. A call uses the stored copy whatever its age. Default 5 minutes.\n   */\n  readonly freshFor?: Duration.Input | undefined;\n  /**\n   * How long after that the stored copy is still listed when fetching it again fails, with a\n   * warning in the app's log. Default 1 day.\n   */\n  readonly staleFor?: Duration.Input | undefined;\n}",
+   "definition": "export interface Options<R = never> extends Parts.PartOptions<R> {\n  /**\n   * The first segment of every tool's name: `stripe` lists `stripe.GetCustomers`. Leave it\n   * out to list operations under their own names. One server may have one part without a\n   * prefix.\n   */\n  readonly prefix?: string | undefined;\n  /** What these tools are for, in a sentence. It heads the part where tools are listed. */\n  readonly description: string;\n  readonly source: Source;\n  /**\n   * The origin, or origins, every request goes to: `https://api.stripe.com`. Operations whose\n   * server is elsewhere are left out, and nothing is ever sent anywhere else.\n   */\n  readonly allowedOrigin: string | ReadonlyArray<string>;\n  /**\n   * How to reach the API, run on each request so it is the caller's:\n   * `Effect.map(accounts.user.x.mine, (account) => account.http)` for each member's own\n   * account. Default: the app's own `HttpClient`, for an open API.\n   */\n  readonly http?:\n    | Effect.Effect<RemoteHttp, Session.NoSession | Accounts.AccountError, R>\n    | undefined;\n  /** JSON Pointer edits applied to the document before it is compiled, to fix a poor one. */\n  readonly patches?: ReadonlyArray<Patch> | undefined;\n  /** Put between every operation's server and its path. */\n  readonly pathPrefix?: string | undefined;\n  /** The server every operation is called on, in place of the document's own `servers`. */\n  readonly baseUrl?: string | undefined;\n  /**\n   * How long a `{ url }` document is used before a listing fetches it again. Past it, a listing\n   * answers the stored copy and fetches the document in the background. A call uses the stored\n   * copy whatever its age. Default 5 minutes.\n   */\n  readonly freshFor?: Duration.Input | undefined;\n  /**\n   * How long after that the stored copy is still listed when fetching it again fails, with a\n   * warning in the app's log; a failed fetch is tried again after 30 seconds, then twice as long\n   * each time, up to an hour. Past it, a listing fetches the document inside its request, and\n   * its failure is the listing's. Default 1 day.\n   */\n  readonly staleFor?: Duration.Input | undefined;\n}",
    "tags": [],
    "docs": "mcp.md",
    "source": "packages/apps-next/src/internal/openapi/part.ts",
@@ -3406,7 +3558,7 @@
    "kind": "function",
    "summary": "The typed client for an `HttpApi`:\n\n```ts\nconst notes = client(Api)\nconst list = notes.query(\"notes\", \"list\", {})\nconst add = notes.mutation(\"notes\", \"add\")\n```",
    "signatures": [
-    "<const ApiId extends string, Groups extends HttpApiGroup.Constraint>(api: HttpApi.HttpApi<ApiId, Groups>): { service: typeof Client; runtime: Atom.AtomRuntime<Client, never>; query: <GroupIdentifier extends HttpApiGroup.Identifier<Groups>, EndpointIdentifier extends Identifier<HttpApiGroup.Endpoints<Group>>, Group extends HttpApiGroup.Constraint = Extract<Groups, { readonly identifier: GroupIdentifier; }>, Endpoint extends Constraint = Extract<HttpApiGroup.Endpoints<Group>, { readonly identifier: EndpointIdentifier; }>, const ResponseMode extends ClientResponseMode = \"decoded-only\">(group: GroupIdentifier, endpoint: EndpointIdentifier, request: [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _R, infer _RE>] ? ClientRequest<_Params, _Query, _Payload, _Headers, ResponseMode, never> & { readonly reactivityKeys?: Reactivity.KeysInput | undefined; readonly staleTime?: Input | undefined; readonly timeToLive?: Input | undefined; readonly serializationKey?: string | undefined; } : never) => [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _Middleware, infer _RE>] ? Atom.Atom<AsyncResult<Client<Groups extends HttpApiGroup.Constraint, E = never, R = never>.Response<SuccessType<Extract<Endpoint, ConstraintRequest>[\"~Success\"]>, ResponseMode>, ErrorByMode<_Error, _Middleware, ResponseMode>>> : never; mutation: <GroupIdentifier extends HttpApiGroup.Identifier<Groups>, EndpointIdentifier extends Identifier<HttpApiGroup.Endpoints<Group>>, Group extends HttpApiGroup.Constraint = Extract<Groups, { readonly identifier: GroupIdentifier; }>, Endpoint extends Constraint = Extract<HttpApiGroup.Endpoints<Group>, { readonly identifier: EndpointIdentifier; }>, const ResponseMode extends ClientResponseMode = \"decoded-only\">(group: GroupIdentifier, endpoint: EndpointIdentifier, options?: { readonly responseMode?: ResponseMode | undefined; } | undefined) => [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _Middleware, infer _RE>] ? Atom.AtomResultFn<Simplify<ClientRequest<_Params, _Query, _Payload, _Headers, \"decoded-only\", never> & { readonly reactivityKeys?: Reactivity.KeysInput | undefined; }>, Client<Groups extends HttpApiGroup.Constraint, E = never, R = never>.Response<SuccessType<Extract<Endpoint, ConstraintRequest>[\"~Success\"]>, ResponseMode>, ErrorByMode<_Error, _Middleware, ResponseMode>> : never; }"
+    "<const ApiId extends string, Groups extends HttpApiGroup.Constraint>(api: HttpApi.HttpApi<ApiId, Groups>): { service: typeof Client; runtime: Atom.AtomRuntime<Client, never>; query: <GroupIdentifier extends HttpApiGroup.Identifier<Groups>, EndpointIdentifier extends Identifier<HttpApiGroup.Endpoints<Group>>, Group extends HttpApiGroup.Constraint = Extract<Groups, { readonly identifier: GroupIdentifier; }>, Endpoint extends Constraint = Extract<HttpApiGroup.Endpoints<Group>, { readonly identifier: EndpointIdentifier; }>, const ResponseMode extends ClientResponseMode = \"decoded-only\">(group: GroupIdentifier, endpoint: EndpointIdentifier, request: [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _R, infer _RE>] ? ClientRequest<_Params, _Query, _Payload, _Headers, ResponseMode, never> & { readonly reactivityKeys?: Reactivity.KeysInput | undefined; readonly staleTime?: Input | undefined; readonly timeToLive?: Input | undefined; readonly serializationKey?: string | undefined; } : never) => [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _Middleware, infer _RE>] ? Atom.Atom<AsyncResult.AsyncResult<Client<Groups extends HttpApiGroup.Constraint, E = never, R = never>.Response<SuccessType<Extract<Endpoint, ConstraintRequest>[\"~Success\"]>, ResponseMode>, ErrorByMode<_Error, _Middleware, ResponseMode>>> : never; mutation: <GroupIdentifier extends HttpApiGroup.Identifier<Groups>, EndpointIdentifier extends Identifier<HttpApiGroup.Endpoints<Group>>, Group extends HttpApiGroup.Constraint = Extract<Groups, { readonly identifier: GroupIdentifier; }>, Endpoint extends Constraint = Extract<HttpApiGroup.Endpoints<Group>, { readonly identifier: EndpointIdentifier; }>, const ResponseMode extends ClientResponseMode = \"decoded-only\">(group: GroupIdentifier, endpoint: EndpointIdentifier, options?: { readonly responseMode?: ResponseMode | undefined; } | undefined) => [Endpoint] extends [HttpApiEndpoint<infer _Identifier extends string, infer _Method extends HttpMethod, infer _Path extends string, infer _Params extends Top, infer _Query extends Top, infer _Payload extends Top, infer _Headers extends Top, infer _Success extends Top, infer _Error extends Top, infer _Middleware, infer _RE>] ? Atom.AtomResultFn<Simplify<ClientRequest<_Params, _Query, _Payload, _Headers, \"decoded-only\", never> & { readonly reactivityKeys?: Reactivity.KeysInput | undefined; }>, Client<Groups extends HttpApiGroup.Constraint, E = never, R = never>.Response<SuccessType<Extract<Endpoint, ConstraintRequest>[\"~Success\"]>, ResponseMode>, ErrorByMode<_Error, _Middleware, ResponseMode>> : never; }"
    ],
    "tags": [],
    "docs": "page.md",
@@ -3622,6 +3774,470 @@
    "tags": [],
    "docs": "page.md",
    "source": "packages/apps-next/src/page/client.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.boot",
+   "kind": "function",
+   "summary": "Run the app and its page in this tab, with no Executor and no network: the page's requests go\nto the app in-process, through the Effect services `apps/page` reads (`FetchHttpClient.Fetch`,\n`PageOrigin`, `Changes.EventSourceImpl`), so nothing global is patched. Call it before the\npage's own module runs.",
+   "signatures": [
+    "(options: BootOptions): BootedPreview"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/page.ts",
+   "related": [
+    "apps/preview.BootedPreview",
+    "apps/preview.BootOptions"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.BootedPreview",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface BootedPreview {\n  /** Back to the seeded state. Resolves with how long it took, in milliseconds. */\n  readonly reset: () => Promise<number>;\n  readonly ready: () => Promise<PreviewApp>;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/page.ts",
+   "related": [
+    "apps/preview.PreviewApp"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.BootOptions",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface BootOptions {\n  /** The app's `index.ts` module, or its `app` Layer. */\n  readonly app: unknown;\n  readonly config: PreviewConfig<unknown, unknown>;\n  readonly migrations: Readonly<Record<string, Migration>>;\n  /**\n   * Loads SQLite WASM. Default: the loader the shared `/_preview/sqlite3.js` script left on\n   * `globalThis`; a bundle of its own passes `() => import(\"@sqlite.org/sqlite-wasm\").then((m) => m.default())`.\n   */\n  readonly sqlite?: (() => Promise<Sqlite3Static>) | undefined;\n  /** Show the \"Reset demo\" button. Default `true`. */\n  readonly toolbar?: boolean | undefined;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/page.ts",
+   "related": [
+    "apps/preview.Migration",
+    "apps/preview.PreviewConfig",
+    "apps/preview.SqliteWasm.Sqlite3Static"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.define",
+   "kind": "function",
+   "summary": "Declare an app's preview: `export default Preview.define({ ... })` in `preview.ts`.",
+   "signatures": [
+    "<E = never, R = PreviewServices>(config: PreviewConfig<E, R>): PreviewConfig<E, R>"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/config.ts",
+   "related": [
+    "apps/preview.PreviewConfig",
+    "apps/preview.PreviewServices"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.make",
+   "kind": "function",
+   "summary": "Build the app in this process, over a fresh in-memory database: migrations, then `seed`, then\nthe app's Layer. It closes with the surrounding scope.",
+   "signatures": [
+    "(app: unknown, options: RuntimeOptions): Effect.Effect<PreviewApp, unknown, Scope.Scope>"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/runtime.ts",
+   "related": [
+    "apps/preview.PreviewApp",
+    "apps/preview.RuntimeOptions"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.Migration",
+   "kind": "type",
+   "summary": "One migration: its SQL text, or a migration Effect.",
+   "signatures": [],
+   "definition": "export type Migration = string | Effect.Effect<void, unknown, SqlClient.SqlClient>;",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/runtime.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.offline",
+   "kind": "value",
+   "summary": "The default `http`: every request fails with an `HttpClientError`, and nothing leaves the page.",
+   "signatures": [],
+   "definition": "const offline: HttpClient.HttpClient",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/config.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_BOOT",
+   "kind": "value",
+   "summary": "The module a preview build starts from, beside the app's `index.ts`.",
+   "signatures": [],
+   "definition": "const PREVIEW_BOOT: \"__executor_preview_boot.ts\"",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_CSP",
+   "kind": "value",
+   "summary": "The preview's CSP: blocks outbound fetches, forms, workers, subframes, and remote resources.\n`wasm-unsafe-eval` lets SQLite compile.",
+   "signatures": [],
+   "definition": "const PREVIEW_CSP: string",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_CSP_HEADER",
+   "kind": "value",
+   "summary": "The same policy as a response header, which also puts the page in an opaque origin, as an\n`<iframe sandbox=\"allow-scripts allow-forms\">` would, when it is opened on its own.",
+   "signatures": [],
+   "definition": "const PREVIEW_CSP_HEADER: string",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_FILES",
+   "kind": "value",
+   "summary": "The files of a built preview.",
+   "signatures": [],
+   "definition": "const PREVIEW_FILES: { readonly html: \"index.html\"; readonly script: \"preview.js\"; readonly stylesheet: \"preview.css\"; readonly icon: \"_executor/icon.svg\"; }",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_ORIGIN",
+   "kind": "value",
+   "summary": "",
+   "signatures": [],
+   "definition": "const PREVIEW_ORIGIN: \"http://app.preview\"",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/runtime.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PREVIEW_SQLITE_PATH",
+   "kind": "value",
+   "summary": "The shared SQLite WASM script every preview page loads before its own.",
+   "signatures": [],
+   "definition": "const PREVIEW_SQLITE_PATH: \"/_preview/sqlite3.js\"",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PreviewApp",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface PreviewApp {\n  /** One request to the app, as the preview's signed-in person. */\n  readonly fetch: (request: Request) => Promise<Response>;\n  readonly sql: SqlClient.SqlClient;\n  readonly session: CallerIdentity;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/runtime.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.previewBootSource",
+   "kind": "function",
+   "summary": "The boot module: it starts the app in the tab before the page's own module runs.",
+   "signatures": [
+    "(options: PreviewEntryOptions): string"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PreviewConfig",
+   "kind": "type",
+   "summary": "An app's `preview.ts`: the demo it runs as on its listing, in the visitor's own browser, with no\nExecutor and no network.",
+   "signatures": [],
+   "definition": "export interface PreviewConfig<E = unknown, R = PreviewServices> {\n  /** Who the page is signed in as. */\n  readonly session: {\n    readonly id: string;\n    readonly name: string;\n    readonly email: string;\n    readonly role?: \"admin\" | \"member\" | undefined;\n  };\n  /** Settings and secrets, as `Config` reads them. */\n  readonly settings?: Readonly<Record<string, string>> | undefined;\n  /**\n   * Linked accounts, as `apps/testing` takes them: `\"<account>\"` for an `app` account,\n   * `\"<account>:<userId>\"` for a member's. Each value is the token, or the credential.\n   */\n  readonly tokens?: Readonly<Record<string, string | TestCredential>> | undefined;\n  /**\n   * The HTTP client the app and every linked account's `http` use. Pass a function to create a\n   * fresh client on every boot and reset. Default: {@link offline}, which refuses every request.\n   * Build one with {@link respond}.\n   */\n  readonly http?: HttpClient.HttpClient | (() => HttpClient.HttpClient) | undefined;\n  /** Where the clock starts, in epoch milliseconds or as a `Date`. It then runs in real time. */\n  readonly now?: number | Date | undefined;\n  /** More services for the app and the seed, built on the preview's own. */\n  readonly layer?: Layer.Layer<never, unknown, unknown> | undefined;\n  /** Demo data, written after migrations and app registration, before requests are served. */\n  readonly seed?: Effect.Effect<void, E, R> | undefined;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/config.ts",
+   "related": [
+    "apps.Accounts.Linked",
+    "apps/preview.PreviewServices",
+    "apps/preview.TestCredential"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PreviewMessage",
+   "kind": "type",
+   "summary": "Messages between the preview and the page that embeds it.",
+   "signatures": [],
+   "definition": "export type PreviewMessage =\n  | { readonly type: \"apps-preview:reset\" }\n  | { readonly type: \"apps-preview:ready\"; readonly bootMs: number }\n  | { readonly type: \"apps-preview:reset-done\"; readonly ms: number }\n  | { readonly type: \"apps-preview:error\"; readonly message: string };",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/page.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.PreviewServices",
+   "kind": "type",
+   "summary": "What a preview's `seed` may use: the app's database, its key-value store and its HTTP client.",
+   "signatures": [],
+   "definition": "export type PreviewServices =\n  | SqlClient.SqlClient\n  | KeyValueStore.KeyValueStore\n  | HttpClient.HttpClient;",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/config.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.respond",
+   "kind": "function",
+   "summary": "An `http` that answers from `answer`. A request it returns `undefined` for fails as\n{@link offline} does, so the preview never reaches the network.",
+   "signatures": [
+    "(answer: (request: Request) => Response | undefined | Promise<Response | undefined>): HttpClient.HttpClient"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/config.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.RuntimeOptions",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface RuntimeOptions {\n  readonly config: PreviewConfig<unknown, unknown>;\n  /** The app's migrations, keyed as `Migrator.fromRecord` reads them (`0001_init`). */\n  readonly migrations: Readonly<Record<string, Migration>>;\n  readonly sqlite3: SqliteWasm.Sqlite3Static;\n  /** Called, at most every 25ms, after the app's data changed. */\n  readonly onChanged?: (() => void) | undefined;\n  readonly appUrl?: string | undefined;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/runtime.ts",
+   "related": [
+    "apps/preview.Migration",
+    "apps/preview.PreviewConfig",
+    "apps/preview.SqliteWasm.Sqlite3Static"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SQLITE_GLOBAL",
+   "kind": "value",
+   "summary": "Where the shared SQLite script, loaded before the preview's own, leaves its loader.",
+   "signatures": [],
+   "definition": "const SQLITE_GLOBAL: \"__EXECUTOR_SQLITE3_INIT__\"",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/entry.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.layer",
+   "kind": "function",
+   "summary": "",
+   "signatures": [
+    "(options: SqliteWasmOptions): Layer.Layer<SqliteWasmClient | Client.SqlClient>"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.SqliteWasmClient",
+    "apps/preview.SqliteWasm.SqliteWasmOptions"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.make",
+   "kind": "function",
+   "summary": "",
+   "signatures": [
+    "(options: SqliteWasmOptions): Effect.Effect<SqliteWasmClient, never, Scope | Reactivity.Reactivity>"
+   ],
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.SqliteWasmClient",
+    "apps/preview.SqliteWasm.SqliteWasmOptions"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.Sqlite3Database",
+   "kind": "type",
+   "summary": "The part of a SQLite WASM `oo1.DB` this client uses.",
+   "signatures": [],
+   "definition": "export interface Sqlite3Database {\n  readonly pointer?: number | undefined;\n  exec(sql: string): unknown;\n  prepare(sql: string): Sqlite3Statement;\n  changes(): number;\n  close(): unknown;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.Sqlite3Statement"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.Sqlite3Statement",
+   "kind": "type",
+   "summary": "The part of a SQLite WASM prepared statement this client uses.",
+   "signatures": [],
+   "definition": "export interface Sqlite3Statement {\n  readonly pointer?: number | undefined;\n  readonly columnCount: number;\n  bind(values: ReadonlyArray<Sqlite3Value>): unknown;\n  step(): boolean;\n  get(index: number): unknown;\n  get(target: Array<unknown>): Array<unknown>;\n  getColumnNames(): Array<string>;\n  finalize(): unknown;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.Sqlite3Value"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.Sqlite3Static",
+   "kind": "type",
+   "summary": "The part of the initialized `@sqlite.org/sqlite-wasm` module this client uses.",
+   "signatures": [],
+   "definition": "export interface Sqlite3Static {\n  readonly oo1: {\n    readonly DB: new (options: {\n      readonly filename?: string;\n      readonly flags?: string;\n    }) => Sqlite3Database;\n  };\n  readonly capi: {\n    sqlite3_stmt_readonly(statement: number): number;\n    sqlite3_get_autocommit(database: number): number;\n    sqlite3_last_insert_rowid(database: number): number | bigint;\n  };\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.Sqlite3Database"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.Sqlite3Value",
+   "kind": "type",
+   "summary": "A value SQLite WASM binds to a parameter.",
+   "signatures": [],
+   "definition": "export type Sqlite3Value = string | number | bigint | Uint8Array | null;",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.SqliteWasmClient",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "SqliteWasmClient = Context.Service<SqliteWasmClient>(\"apps/preview/SqliteWasmClient\")",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.SqliteWasm.SqliteWasmOptions",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface SqliteWasmOptions {\n  readonly sqlite3: Sqlite3Static;\n  /** Called after each statement that wrote, with its SQL. */\n  readonly onWrite?: ((sql: string) => void) | undefined;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/preview/SqliteWasm.ts",
+   "related": [
+    "apps/preview.SqliteWasm.Sqlite3Static"
+   ],
+   "examples": [
+    "template"
+   ]
+  },
+  {
+   "symbol": "apps/preview.TestCredential",
+   "kind": "type",
+   "summary": "",
+   "signatures": [],
+   "definition": "export interface TestCredential {\n  /** The provider's `auth` key the member signed in with. Defaults to the first method the provider declares. */\n  readonly method?: string | undefined;\n  readonly token: string;\n  readonly fields?: Readonly<Record<string, string>> | undefined;\n  readonly expiresAt?: number | null | undefined;\n  readonly scopes?: ReadonlyArray<string> | undefined;\n  readonly label?: string | undefined;\n}",
+   "tags": [],
+   "docs": "page.md",
+   "source": "packages/apps-next/src/internal/stand-in-host.ts",
    "related": [],
    "examples": [
     "template"
@@ -4053,7 +4669,7 @@
    "kind": "type",
    "summary": "",
    "signatures": [],
-   "definition": "export interface TestApp {\n  /** An HTTP request to the app, as `as`. */\n  readonly fetch: (\n    input: string | Request,\n    options?: CallOptions & { readonly init?: RequestInit | undefined },\n  ) => Effect.Effect<Response>;\n  /**\n   * The tools the app's MCP server lists to `as`, every page of them, as an agent sees them. A\n   * part whose tools are read from the catalog a listing kept (GraphQL, OpenAPI) needs one listing\n   * before its first call, as on Executor.\n   */\n  readonly listTools: (options?: CallOptions) => Effect.Effect<ReadonlyArray<ListedTool>>;\n  /**\n   * What Executor would be told before calling the tool `name` with `args` for `as`: `\"ask\"` (ask\n   * the person first), `\"allow\"` (no ask), or `null` (Executor's default), from the approval\n   * function of the part that serves it. Nothing is called.\n   */\n  readonly approval: (\n    name: string,\n    args: unknown,\n    options?: CallOptions,\n  ) => Effect.Effect<\"ask\" | \"allow\" | null>;\n  /** The skills the app's MCP server lists to `as`, every page of them, as an agent sees them. */\n  readonly listSkills: (options?: CallOptions) => Effect.Effect<ReadonlyArray<ListedSkill>>;\n  /** Read one file of a served skill by its URI, such as `skill://refunds/SKILL.md`, as `as`. */\n  readonly readSkill: (uri: string, options?: CallOptions) => Effect.Effect<SkillFile>;\n  /** Call one of the app's tools over its MCP server. Answers questions with `answers`. */\n  readonly callTool: (\n    name: string,\n    args: unknown,\n    options?: CallOptions & {\n      readonly answers?: Readonly<Record<string, unknown>> | undefined;\n      readonly requestState?: string | undefined;\n    },\n  ) => Effect.Effect<ToolCall>;\n  /** Move the clock forward and run everything that came due, until the app is quiet. */\n  readonly advance: (duration: Duration.Input) => Effect.Effect<void>;\n  /** Run everything due now, until the app is quiet. */\n  readonly settle: Effect.Effect<void>;\n  /** The app's database. */\n  readonly sql: SqlClient.SqlClient;\n  /** Everything the app has logged so far, oldest first. */\n  readonly logs: Effect.Effect<ReadonlyArray<LogLine>>;\n  /**\n   * Every event the app has emitted (`Events`), oldest first, as Executor would take them: a\n   * test takes none, so they stay. An emit rolled back with its transaction is not here.\n   */\n  readonly events: Effect.Effect<ReadonlyArray<EmittedTestEvent>>;\n  /**\n   * Fire the app's account hooks as Executor does. `link` runs the account's check (through\n   * `http`) and runs `onLink` with the external id it returned. `unlink` runs `onUnlink` while the\n   * token still works, then ends the link: the account answers `NotLinked` after it. `account` is\n   * `\"<account>\"` for an `app` account or `\"<account>:<userId>\"` for a member's, and must be in\n   * `tokens`; the hook sees its `label` there (default \"Default\"). A hook has 30 seconds, as on\n   * Executor. Fails as the hook failed. As on Executor, a check that answers `unauthorized` or\n   * `forbidden` refuses the link with {@link AccountCheckRefused}, runs no hook and leaves the\n   * account unlinked; any other answer links, and `link` returns it.\n   */\n  readonly link: (account: string, options?: HookOptions) => Effect.Effect<AccountProfile, unknown>;\n  readonly unlink: (account: string, options?: HookOptions) => Effect.Effect<void, unknown>;\n  /**\n   * Ends the link as Executor does the moment a person unlinks or replaces it, before its\n   * `onUnlink` has run: the account is no longer listed, by `.all`, `.of` or a many slot. Its hook\n   * still runs with `unlink`, later, as on Executor.\n   */\n  readonly endLink: (account: string) => Effect.Effect<void>;\n  /** As after a deploy: `onLink` with `cause: \"deploy\"` for every linked account. */\n  readonly redeploy: Effect.Effect<void, unknown>;\n  /** As when a member leaves: every account they linked is unlinked, hook first. */\n  readonly leave: (userId: string) => Effect.Effect<void, unknown>;\n}",
+   "definition": "export interface TestApp {\n  /** An HTTP request to the app, as `as`. */\n  readonly fetch: (\n    input: string | Request,\n    options?: CallOptions & { readonly init?: RequestInit | undefined },\n  ) => Effect.Effect<Response>;\n  /**\n   * The tools the app's MCP server lists to `as`, every page of them, as an agent sees them. A\n   * part whose tools are read from the catalog a listing kept (GraphQL, OpenAPI) needs one listing\n   * before its first call, as on Executor.\n   */\n  readonly listTools: (options?: CallOptions) => Effect.Effect<ReadonlyArray<ListedTool>>;\n  /**\n   * What Executor would be told before calling the tool `name` with `args` for `as`: `\"ask\"` (ask\n   * the person first), `\"allow\"` (no ask), or `null` (Executor's default), from the approval\n   * function of the part that serves it. Nothing is called.\n   */\n  readonly approval: (\n    name: string,\n    args: unknown,\n    options?: CallOptions,\n  ) => Effect.Effect<\"ask\" | \"allow\" | null>;\n  /** The skills the app's MCP server lists to `as`, every page of them, as an agent sees them. */\n  readonly listSkills: (options?: CallOptions) => Effect.Effect<ReadonlyArray<ListedSkill>>;\n  /** Read one file of a served skill by its URI, such as `skill://refunds/SKILL.md`, as `as`. */\n  readonly readSkill: (uri: string, options?: CallOptions) => Effect.Effect<SkillFile>;\n  /** Call one of the app's tools over its MCP server. Answers questions with `answers`. */\n  readonly callTool: (\n    name: string,\n    args: unknown,\n    options?: CallOptions & {\n      readonly answers?: Readonly<Record<string, unknown>> | undefined;\n      readonly requestState?: string | undefined;\n    },\n  ) => Effect.Effect<ToolCall>;\n  /** Move the clock forward and run everything that came due, until the app is quiet. */\n  readonly advance: (duration: Duration.Input) => Effect.Effect<void>;\n  /** Run everything due now, until the app is quiet: nothing due, and no catalog refreshing in the background. */\n  readonly settle: Effect.Effect<void>;\n  /** The app's database. */\n  readonly sql: SqlClient.SqlClient;\n  /** Everything the app has logged so far, oldest first. */\n  readonly logs: Effect.Effect<ReadonlyArray<LogLine>>;\n  /**\n   * Every event the app has emitted (`Events`), oldest first, as Executor would take them: a\n   * test takes none, so they stay. An emit rolled back with its transaction is not here.\n   */\n  readonly events: Effect.Effect<ReadonlyArray<EmittedTestEvent>>;\n  /**\n   * Fire the app's account hooks as Executor does. `link` runs the account's check (through\n   * `http`) and runs `onLink` with the external id it returned. `unlink` runs `onUnlink` while the\n   * token still works, then ends the link: the account answers `NotLinked` after it. `account` is\n   * `\"<account>\"` for an `app` account or `\"<account>:<userId>\"` for a member's, and must be in\n   * `tokens`; the hook sees its `label` there (default \"Default\"). A hook has 30 seconds, as on\n   * Executor. Fails as the hook failed. As on Executor, a check that answers `unauthorized` or\n   * `forbidden` refuses the link with {@link AccountCheckRefused}, runs no hook and leaves the\n   * account unlinked; any other answer links, and `link` returns it.\n   */\n  readonly link: (account: string, options?: HookOptions) => Effect.Effect<AccountProfile, unknown>;\n  readonly unlink: (account: string, options?: HookOptions) => Effect.Effect<void, unknown>;\n  /**\n   * Ends the link as Executor does the moment a person unlinks or replaces it, before its\n   * `onUnlink` has run: the account is no longer listed, by `.all`, `.of` or a many slot. Its hook\n   * still runs with `unlink`, later, as on Executor.\n   */\n  readonly endLink: (account: string) => Effect.Effect<void>;\n  /** As after a deploy: `onLink` with `cause: \"deploy\"` for every linked account. */\n  readonly redeploy: Effect.Effect<void, unknown>;\n  /** As when a member leaves: every account they linked is unlinked, hook first. */\n  readonly leave: (userId: string) => Effect.Effect<void, unknown>;\n}",
    "tags": [],
    "docs": "testing.md",
    "source": "packages/apps-next/src/testing.ts",
@@ -4081,7 +4697,7 @@
    "definition": "export interface TestCredential {\n  /** The provider's `auth` key the member signed in with. Defaults to the first method the provider declares. */\n  readonly method?: string | undefined;\n  readonly token: string;\n  readonly fields?: Readonly<Record<string, string>> | undefined;\n  readonly expiresAt?: number | null | undefined;\n  readonly scopes?: ReadonlyArray<string> | undefined;\n  readonly label?: string | undefined;\n}",
    "tags": [],
    "docs": "testing.md",
-   "source": "packages/apps-next/src/testing.ts",
+   "source": "packages/apps-next/src/internal/stand-in-host.ts",
    "related": [],
    "examples": [
     "template"

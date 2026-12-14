@@ -50,7 +50,6 @@ export interface SandboxedPageBuildOptions {
   readonly memoryBytes?: number | undefined;
   readonly processes?: number | undefined;
   readonly downloadBun?: boolean | undefined;
-  readonly sweepSelfTestForTest?: "refuse" | undefined;
   readonly buildsAsDeployer?: boolean | undefined;
 }
 
@@ -86,6 +85,12 @@ const cutShortByChange = (output: string) =>
     .some((line) =>
       /(?:fts_read failed|failed to read file names).*No such file or directory$/u.test(line),
     );
+
+const countedEntries = (listed: string) => {
+  let entries = 0;
+  for (let at = listed.indexOf("\0"); at !== -1; at = listed.indexOf("\0", at + 1)) entries += 1;
+  return entries;
+};
 
 interface DiskBudget {
   readonly stage: "install" | "build";
@@ -357,24 +362,16 @@ export const sandboxedPageBuilder = (
                 sweepEnv,
               );
               const reply = sweepReply(tested);
-              if (
-                options.sweepSelfTestForTest === undefined &&
-                Option.isSome(reply) &&
-                reply.value.ok === true
-              )
-                return undefined;
-              const reason =
-                options.sweepSelfTestForTest === "refuse"
-                  ? "the sandbox check's self-test was refused for a test"
-                  : Option.match(reply, {
-                      onNone: () =>
-                        Option.match(tested, {
-                          onNone: () => "the sandbox check's self-test did not answer",
-                          onSome: ({ output }) =>
-                            `the sandbox check's self-test failed: ${outputTail(output)}`,
-                        }),
-                      onSome: ({ reason }) => reason ?? "the sandbox check's self-test failed",
-                    });
+              if (Option.isSome(reply) && reply.value.ok === true) return undefined;
+              const reason = Option.match(reply, {
+                onNone: () =>
+                  Option.match(tested, {
+                    onNone: () => "the sandbox check's self-test did not answer",
+                    onSome: ({ output }) =>
+                      `the sandbox check's self-test failed: ${outputTail(output)}`,
+                  }),
+                onSome: ({ reason }) => reason ?? "the sandbox check's self-test failed",
+              });
               yield* Effect.logWarning(
                 "Processes that leave a page build's process group are not stopped on this Mac",
                 { reason },
@@ -621,7 +618,7 @@ export const sandboxedPageBuilder = (
           Effect.map(({ changed, listed }) =>
             changed
               ? Option.none<number>()
-              : Option.map(listed, ({ output }) => output.split("\0").length - 1),
+              : Option.map(listed, ({ output }) => countedEntries(output)),
           ),
         );
 
@@ -661,27 +658,35 @@ export const sandboxedPageBuilder = (
               ? "the limit for a whole page"
               : "the limit for a page's install";
           const stopped = `The ${disk.stage} was stopped and nothing was kept.`;
-          if (disk.output !== undefined) {
-            const output = disk.output;
-            const large = yield* capture(
-              "/usr/bin/find",
-              [output, "-type", "f", "-size", `+${PAGE_LIMITS.fileBytes}c`, "-print", "-quit"],
-              { PATH: "/usr/bin:/bin" },
+          const output = disk.output;
+          const largeFileOf =
+            output === undefined
+              ? Effect.succeed(Option.none<string>())
+              : capture(
+                  "/usr/bin/find",
+                  [output, "-type", "f", "-size", `+${PAGE_LIMITS.fileBytes}c`, "-print", "-quit"],
+                  { PATH: "/usr/bin:/bin" },
+                ).pipe(
+                  Effect.map((listed) =>
+                    Option.fromUndefinedOr(
+                      Option.getOrUndefined(listed)
+                        ?.output.split("\n")
+                        .find((line) => line.startsWith(`${output}${path.sep}`)),
+                    ),
+                  ),
+                );
+          const [large, made, used] = yield* Effect.all(
+            [largeFileOf, filesOf(root), kilobytesOf(root)],
+            { concurrency: 3 },
+          );
+          if (output !== undefined && Option.isSome(large))
+            return Option.some(
+              `The page's ${disk.stage} wrote more than the ${limits} allow: ${path.relative(output, large.value)} passed ${size(PAGE_LIMITS.fileBytes)}, the limit for one file. ${stopped}`,
             );
-            const file = Option.getOrUndefined(large)
-              ?.output.split("\n")
-              .find((line) => line.startsWith(`${output}${path.sep}`));
-            if (file !== undefined)
-              return Option.some(
-                `The page's ${disk.stage} wrote more than the ${limits} allow: ${path.relative(output, file)} passed ${size(PAGE_LIMITS.fileBytes)}, the limit for one file. ${stopped}`,
-              );
-          }
-          const made = yield* filesOf(root);
           if (Option.isSome(made) && made.value > disk.files)
             return Option.some(
               `The page's ${disk.stage} made more files than the ${limits} allow: past ${disk.limitFiles.toLocaleString("en-US")}, ${whole}. ${stopped}`,
             );
-          const used = yield* kilobytesOf(root);
           if (used.kilobytes === undefined)
             return Option.some(
               `The page's ${disk.stage} made part of its directory impossible to measure (du: ${used.why.replace(/^du: /u, "").replaceAll(root, "the build's directory")}), so what it wrote could not be held to the ${limits}. ${stopped}`,

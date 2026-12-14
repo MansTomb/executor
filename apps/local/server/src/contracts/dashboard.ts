@@ -1,8 +1,4 @@
 import {
-  blockedRecovery,
-  LocalOwnerMigration,
-} from "@executor-js/app-management/contracts/local-owners";
-import {
   VersionDisplay,
   SourceDisplayFile,
   SourceDisplayFileQuery,
@@ -19,6 +15,7 @@ import {
 } from "@executor-js/sdk/core";
 import { DashboardSchedules } from "./schedules.ts";
 import { DashboardMcpConnections } from "./mcp-connections.ts";
+import { DashboardToolCalls } from "./tool-calls.ts";
 import { AccountWebhooksActive } from "@executor-js/sdk/core";
 import { AppWebhooksActive } from "@executor-js/sdk/core";
 import {
@@ -122,8 +119,6 @@ import {
   HttpApiSchema,
   OpenApi,
 } from "effect/http-api";
-
-export { blockedRecovery, LocalOwnerMigration };
 
 export const OAuthCallbackPath = "/api/oauth/callback";
 
@@ -531,11 +526,6 @@ const dashboardApi = HttpApi.make("local-dashboard").add(
       }),
     )
     .add(
-      HttpApiEndpoint.get("ownerMigration", "/dashboard/api/owner-migration", {
-        success: Schema.NullOr(LocalOwnerMigration),
-      }),
-    )
-    .add(
       HttpApiEndpoint.get("app", "/dashboard/api/apps/:app", {
         params: { app: AppId },
         success: DashboardApp,
@@ -837,5 +827,6 @@ const dashboardApi = HttpApi.make("local-dashboard").add(
   DashboardWorkflows.middleware(DashboardAccess),
   DashboardWebhooks.middleware(DashboardAccess),
   DashboardMcpConnections.middleware(DashboardAccess),
+  DashboardToolCalls.middleware(DashboardAccess),
 );
 export const DashboardApi = dashboardApi.middleware(RequestRejection);

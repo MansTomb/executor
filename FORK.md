@@ -341,10 +341,22 @@ upstream's implementation. Resolve conflicts by keeping upstream's structure and
 reapplying the patch's policy, as the October merge did for `app-worker-residency.ts`.
 
 Do not use a pre-deploy hosted migration as the release trigger: the old Cloud worker
-can complete its queued job before the replacement server is active. A merged and
-pushed `selfhost` is released with the command below.
+can complete its queued job before the replacement server is active. Pushing selfhost does not deploy it.
 
-## Releasing
+## Upstream integration on 2026-12-14
+
+Upstream v2 at 39fbe4c1b replaces the old e2e harness. Use upstream's Vitest
+suites for affected paths after building apps, not the removed selfhost runner.
+The fork keeps the analytics migration, MCP search and result compaction, grant
+handling, and app-host version checks. Media responses keep the leading text block
+because upstream indexes media from one. Generic search defaults to five results;
+an app router listing keeps upstream's ten.
+
+Deployment is separate. The old release scripts still import removed e2e modules.
+Do not run them against this tree. Before rollout, verify a backup and rehearse
+the 4.0.17 to 4.0.20 migration on a copy of the production volume.
+
+## Historical release procedure (through 2026-12-02, not runnable on current v2)
 
 Production is a Dokploy raw Compose service with no Git trigger that runs one pinned
 image digest, so the tested image is exactly the deployed one and rollback is a digest.

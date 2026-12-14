@@ -12,6 +12,7 @@ import { betterAuth } from "better-auth";
 import { HostedAppSessions, hostedAppSessions } from "@executor-js/hosted-server/app-ui";
 import {
   McpAuthentication,
+  McpOAuthServer,
   mcpBrowserGrantError,
   mcpConnectionStore,
   provisionHostedOAuthResources,
@@ -25,16 +26,13 @@ import {
   sessionPrincipal,
   lookupMembership,
   lookupOrganizationSlug,
-  resolveOrganizationReference,
+  lookupOrganization,
   deleteOrganizationRecords,
   deleteUserRecords,
   grantExpiry,
   authEndpointTemplates,
 } from "@executor-js/hosted-server";
 import { routeTemplates } from "@executor-js/telemetry";
-import { appGrant, bindAppGrant } from "@executor-js/apps-host/mcp-grants";
-import { appGrantPlugin } from "@executor-js/mcp-auth/app-grants";
-import { appsPlatformOn } from "@executor-js/sdk/core";
 import { Context, Effect, Layer, Option, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthDatabase } from "./contracts/database.ts";
@@ -46,28 +44,7 @@ export const selfHostAuth = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const discovery = yield* selfHostSsoDiscovery(settings);
   const logging = yield* Effect.context<never>();
-  const appsOn = yield* appsPlatformOn;
-  const run = <A>(effect: Effect.Effect<A, unknown, SqlClient.SqlClient>) =>
-    Effect.runPromise(effect.pipe(Effect.provideService(SqlClient.SqlClient, sql)));
-  const appResource = appsOn
-    ? (app: string, caller: string | undefined) =>
-        Effect.runPromise(
-          sql<{ readonly anywhere: boolean; readonly to_caller: boolean }>`select
-              exists (select 1 from executor_apps a join apps_host_active h on h.app = a.id
-                where a.slug = ${app} and a.active_deployment is null) as anywhere,
-              exists (select 1 from executor_apps a join apps_host_active h on h.app = a.id
-                join member m on a.owner = 'organization:' || m."organizationId"
-                where a.slug = ${app} and a.active_deployment is null
-                and m."userId" = ${caller ?? null}) as to_caller`.pipe(
-            Effect.map((rows) => ({
-              anywhere: rows[0]?.anywhere === true,
-              toCaller: rows[0]?.to_caller === true,
-            })),
-          ),
-        )
-    : undefined;
   const base = selfHostAuthOptions(settings, ["x-executor-client-ip"], discovery, {
-    appResource,
     onRefreshRejected: ({ reason, clientId }) =>
       Effect.runSyncWith(logging)(
         Effect.logWarning("auth.oauth.refresh.rejected").pipe(
@@ -75,29 +52,12 @@ export const selfHostAuth = Effect.gen(function* () {
         ),
       ),
   });
-  const appGrants = appsOn
-    ? [
-        appGrantPlugin({
-          resourceOrigins: settings.resourceOrigins,
-          bindAppGrant: (input) =>
-            run(
-              bindAppGrant({
-                grant: input.grant,
-                slug: input.app,
-                owner: `organization:${input.organization}`,
-              }),
-            ),
-          appGrant: (grant) => run(appGrant(grant)),
-        }),
-      ]
-    : [];
   const departed = yield* SelfHostMemberDeparted;
   const options = {
     ...base,
     plugins: [
       ...base.plugins,
       selfHostRegistration(settings),
-      ...appGrants,
       ...(departed === undefined ? [] : [selfHostMemberDeparture(departed)]),
     ],
     databaseHooks: selfHostUserHooks(settings),
@@ -131,7 +91,7 @@ export const selfHostAuth = Effect.gen(function* () {
       })
         .pipe(Effect.flatMap(sessionPrincipal))
         .pipe(Effect.withSpan("auth.current")),
-    organization: (reference) => resolveOrganizationReference(context.adapter, reference),
+    organization: (reference) => lookupOrganization(context.adapter, reference),
     organizationSlug: (headers, organizationId) =>
       lookupOrganizationSlug(() =>
         auth.api.getOrganization({ headers, query: { organizationId } }),
@@ -147,10 +107,10 @@ export const selfHostAuth = Effect.gen(function* () {
     removeUser: (user) =>
       deleteUserRecords(context.adapter, user).pipe(Effect.withSpan("auth.removeUser")),
   });
-  const mcpIdentity = Layer.succeed(McpAuthentication, {
+  const mcpAuthentication = Layer.succeed(McpAuthentication, {
     ...origins,
-    authenticate: (headers, mode, organization) =>
-      mcpBearerAccess(origins, { headers, mode, organization }).pipe(
+    authenticate: (headers, named, organization) =>
+      mcpBearerAccess(origins, { headers, ...named, organization }).pipe(
         Effect.provideService(SqlClient.SqlClient, sql),
         Effect.tap(({ access, userId }) =>
           Effect.annotateCurrentSpan(callerSpanAttributes(access.organization, userId)),
@@ -164,6 +124,8 @@ export const selfHostAuth = Effect.gen(function* () {
       }),
     describe: (access) =>
       describeMcpAccess(access).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+  });
+  const mcpOAuthServer = Layer.succeed(McpOAuthServer, {
     metadata: Effect.tryPromise({
       try: () => auth.api.getOAuthServerConfig(),
       catch: () => new AuthenticationUnavailable(),
@@ -172,6 +134,7 @@ export const selfHostAuth = Effect.gen(function* () {
       Effect.tryPromise({ try: () => run(auth.api), catch: (cause) => cause }),
     ),
   });
+  const mcpIdentity = Layer.merge(mcpAuthentication, mcpOAuthServer);
   const apiIdentity = Layer.succeed(BearerAuthentication, {
     ...origins,
     authenticate: (headers, organization, options) =>

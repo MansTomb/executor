@@ -1,5 +1,8 @@
 import { AlchemyContext } from "alchemy/AlchemyContext";
-import { Config, Effect, Option } from "effect";
+import { Config, Effect, Option, Redacted } from "effect";
+import { SqlClient } from "effect/sql";
+import { namedOrganizationsSetting, parseNamedOrganizations } from "@executor-js/sdk/core";
+import { appsSettingsKeySetting } from "./apps-settings-key.ts";
 import { DeploySettingRejected } from "./deploy-settings.ts";
 import { productionStage, stageName, testStage } from "./stage.ts";
 
@@ -10,11 +13,51 @@ export const appsPlatformRefusal = (
   test: boolean,
   development: boolean,
 ): string | undefined =>
-  stage === productionStage || (!development && !test)
-    ? `${appsPlatformSetting} is set on stage "${stage ?? "unknown"}". New-format apps on Cloud ` +
-      "are built on test stages and in local development only; production needs the owner's " +
-      "explicit word, and its tables are not created until then. Nothing was deployed."
-    : undefined;
+  stage === productionStage || development || test
+    ? undefined
+    : `${appsPlatformSetting} is set on stage "${stage ?? "unknown"}". New-format apps on Cloud ` +
+      "are built on production, on test stages and in local development only. Nothing was deployed.";
+
+export const appsPlatformOffRefusal = (
+  stage: string | undefined,
+  requested: boolean,
+  newFormatApps: number,
+): string | undefined =>
+  stage !== productionStage || requested || newFormatApps === 0
+    ? undefined
+    : newFormatApps === 1
+      ? `${appsPlatformSetting} is off for production while 1 new-format app exists: turning new-format apps off would delete every app host, and with it each new-format app's database and records. Set it to true again, or remove the app first. The migration stopped this deploy.`
+      : `${appsPlatformSetting} is off for production while ${newFormatApps} new-format apps exist: turning new-format apps off would delete every app host, and with it each new-format app's database and records. Set it to true again, or remove the apps first. The migration stopped this deploy.`;
+
+export const refuseAppsPlatformOffWithApps = Effect.gen(function* () {
+  const requested = yield* appsPlatformRequested;
+  const stage = Option.getOrUndefined(yield* stageName);
+  if (requested || stage !== productionStage) return;
+  const sql = yield* SqlClient.SqlClient;
+  const [present] = yield* sql<{
+    readonly present: boolean;
+  }>`select to_regclass('apps_host_formats') is not null as present`;
+  if (present?.present !== true) return;
+  const [counted] = yield* sql<{
+    readonly apps: number | string;
+  }>`select count(*) as apps from apps_host_formats where format = 'apps-host'`;
+  const refusal = appsPlatformOffRefusal(stage, requested, Number(counted?.apps ?? 0));
+  if (refusal !== undefined) return yield* new DeploySettingRejected({ message: refusal });
+});
+
+export const namedOrganizationsRequested = Config.String(namedOrganizationsSetting).pipe(
+  Config.withDefault(""),
+  Effect.catchTag("ConfigError", () =>
+    Effect.fail(
+      new DeploySettingRejected({ message: `${namedOrganizationsSetting} could not be read.` }),
+    ),
+  ),
+  Effect.flatMap((raw) =>
+    parseNamedOrganizations(raw).pipe(
+      Effect.mapError((rejected) => new DeploySettingRejected({ message: rejected.message })),
+    ),
+  ),
+);
 
 export const appsPlatformRequested = Effect.gen(function* () {
   const value = yield* Config.String(appsPlatformSetting).pipe(Config.withDefault(""));
@@ -34,6 +77,11 @@ export const appsPlatformRequested = Effect.gen(function* () {
 const appsPlatformDecision = <R>(development: Effect.Effect<boolean, never, R>) =>
   Effect.gen(function* () {
     const requested = yield* appsPlatformRequested;
+    const named = yield* namedOrganizationsRequested;
+    if (!requested && named.kind === "named")
+      return yield* new DeploySettingRejected({
+        message: `${namedOrganizationsSetting} names organisations while ${appsPlatformSetting} is off, so it would name them for nothing. Set ${appsPlatformSetting}=true with it, or unset it. Nothing was deployed.`,
+      });
     if (!requested) return false;
     const stage = Option.getOrUndefined(yield* stageName);
     const refusal = appsPlatformRefusal(stage, Option.isSome(yield* testStage), yield* development);
@@ -46,6 +94,26 @@ export const appsPlatformEnabled = appsPlatformDecision(
     return (yield* AlchemyContext).dev;
   }),
 );
+
+export const frontsBuildAppsPlatform = Effect.gen(function* () {
+  if (!(yield* appsPlatformEnabled)) return false;
+  return (yield* namedOrganizationsRequested).kind !== "named";
+});
+
+export const appsPlatformMigrationEnvironment = Effect.gen(function* () {
+  if (!(yield* appsPlatformRequested)) return {};
+  const organizations = yield* Config.String(namedOrganizationsSetting).pipe(
+    Config.withDefault(""),
+  );
+  const key = yield* Config.Redacted(appsSettingsKeySetting).pipe(Config.option);
+  return {
+    [appsPlatformSetting]: "true",
+    ...(organizations === "" ? {} : { [namedOrganizationsSetting]: organizations }),
+    ...(Option.isSome(key) && Redacted.value(key.value) !== ""
+      ? { [appsSettingsKeySetting]: key.value }
+      : {}),
+  };
+}).pipe(Effect.orDie);
 
 export const testStageDatabaseFor = "TEST_STAGE_DATABASE_FOR";
 

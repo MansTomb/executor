@@ -1,5 +1,5 @@
 import { Effect, Layer, Schema } from "effect";
-import { McpServer, Tool, Toolkit } from "effect/ai";
+import { McpServer } from "effect/ai";
 import { McpRequestContext } from "effect/ai/McpSchema";
 
 const isArray = (value: Schema.Json | undefined): value is ReadonlyArray<Schema.Json> =>
@@ -41,11 +41,9 @@ export const compactResult = (value: Schema.Json): Schema.Json => {
   );
 };
 
-export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
-  toolkit: Toolkit.Toolkit<Tools>,
-) =>
+export const compactToolkit = <R>(registration: Effect.Effect<void, never, R>) =>
   Layer.effectDiscard(
-    McpServer.registerToolkit(toolkit).pipe(
+    registration.pipe(
       Effect.updateService(McpServer.McpServer, (server) => ({
         ...server,
         addTool: (options) =>
@@ -57,6 +55,11 @@ export const compactToolkit = <Tools extends Record<string, Tool.Any>>(
                 const result = yield* options.handle(payload);
                 if (!("structuredContent" in result) || !isJson(result.structuredContent))
                   return result;
+                if (result.content.some((block) => block.type !== "text")) {
+                  if (request.protocolVersion >= "2025-06-18") return result;
+                  const { structuredContent: _structured, ...legacy } = result;
+                  return legacy;
+                }
                 const value = compactResult(result.structuredContent);
                 const encoded = JSON.stringify(result.structuredContent);
                 const distinct = result.content.filter(

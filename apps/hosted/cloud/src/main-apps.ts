@@ -4,15 +4,17 @@ import {
   dispatchProvisioning,
   provisionTeamNow,
 } from "./infrastructure/provisioning.ts";
+import { enqueuesProvisioning } from "./infrastructure/provisioning-writes.ts";
 import { previewActivity } from "./infrastructure/preview-activity.ts";
 import { previewLifetime } from "./infrastructure/test-stage-expiry.ts";
+import { issuerAuthorizationPath, issuerBackChannelPaths } from "./contracts/issuer-endpoints.ts";
 import { ExecutorCloudApi, executorCloudApiDocument } from "./contracts/api.ts";
 import { HostedRecordsApi } from "@executor-js/apps-host/contracts/records-api";
 import { HostedAppsHostApi } from "@executor-js/hosted-server/apps-host";
 import { hostedAppUi, appAddresses } from "@executor-js/hosted-server/app-ui";
 import { cloudAppUiBase } from "./contracts/app-ui.ts";
 import { cloudAppDomains } from "./infrastructure/app-domains.ts";
-import { AppRepositoryRecovery, WorkflowHost } from "@executor-js/sdk/core";
+import { AppRepositoryRecovery, EVENT_RELAY_PATH, WorkflowHost } from "@executor-js/sdk/core";
 import { AppWorkflows } from "./infrastructure/workflows.ts";
 import { cloudDataSteps } from "./infrastructure/data-steps.ts";
 import { expireIdleAgentGrants } from "@executor-js/app-management/data-steps";
@@ -29,22 +31,22 @@ import {
   OrganizationRemovalRecoveryLive,
 } from "./infrastructure/organization-removal-recovery.ts";
 import {
-  localRemovalStalls,
-  removalStallBindings,
-} from "./infrastructure/organization-removal-stalls.ts";
-import {
   HostedExecutor,
   lazyHostedApiDocument,
   pruneToolCallLog,
 } from "@executor-js/hosted-server";
 import { BillingMeter } from "./contracts/billing-meter.ts";
-import { billingBindings } from "./infrastructure/billing.ts";
+import { billingBindings } from "./infrastructure/billing-settings.ts";
+import { coloBindings } from "./infrastructure/colo.ts";
+import { doLocationHintBinding } from "./infrastructure/location-hint.ts";
 import {
   frameworkDocumentation,
   newFormatFrameworkDocumentation,
   registryRoutes,
   gitRoutes,
 } from "@executor-js/app-management";
+import { ExploreCatalog, packageRegistryRoutes } from "@executor-js/app-atproto/http";
+import { makeExploreCatalog } from "@executor-js/app-atproto";
 import { hostedAppGitAccess } from "@executor-js/hosted-server/app-management";
 import { publishedSkillRoutes } from "@executor-js/app-templates/executor";
 import { hideRemovedOrganizations } from "./implementation/organization-removal.ts";
@@ -52,6 +54,7 @@ import {
   browserTelemetry,
   clientMetadataDocument,
   clientMetadataDocumentPath,
+  hostedEventRelayCallback,
   hostedWebhookCallback,
   catalogLive,
   hostedMiddlewareLive,
@@ -72,12 +75,11 @@ import { AlchemyContext } from "alchemy/AlchemyContext";
 import { Config, Effect, Layer, Option, Path, Ref } from "effect";
 import { Digest } from "effect/crypto";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
-import { cloudAuth } from "./infrastructure/auth-apps.ts";
+import { cloudAuth } from "./infrastructure/auth.ts";
 import { cloudAccountCallback } from "./implementation/account-callback.ts";
-import { v1HandoffPath } from "./implementation/v1-session-handoff.ts";
 import { legacyMcp, legacyProtectedResource } from "./implementation/v1-legacy-mcp.ts";
 import { invocationSql } from "./infrastructure/invocation-database.ts";
-import { cloudOnboarding } from "./infrastructure/onboarding.ts";
+import { cloudOnboarding } from "./infrastructure/onboarding-service.ts";
 import { cloudMcp } from "./infrastructure/mcp.ts";
 import { cloudApi } from "./implementation/api.ts";
 import { cachedFeedClient } from "./implementation/catalog-feed-cache.ts";
@@ -99,8 +101,8 @@ import { appsHostAccountsRpc } from "./infrastructure/cloud-apps-capabilities.ts
 import { withMemberDeparture } from "./infrastructure/cloud-member-departure.ts";
 import { withOverdueAccountEvents } from "./infrastructure/cloud-account-events-sweep.ts";
 import { appsHostDashboardView, withAppsHostDashboardView } from "./implementation/api-apps.ts";
-import { appsMcpPassThroughRoutes } from "./infrastructure/mcp-pass-through-routes.ts";
 import { cloudAppsHostUi } from "./infrastructure/app-ui-apps-host.ts";
+import { mcpBrowserGrantRpc } from "./infrastructure/mcp-browser-grant.ts";
 import { cloudProduct } from "./infrastructure/product.ts";
 import { cloudAuthDatabase } from "./infrastructure/auth-database.ts";
 import { EventCleanup, sqlCancellation } from "./infrastructure/event-cleanup.ts";
@@ -137,6 +139,7 @@ import { dashboardBatchPath } from "@executor-js/dashboard-start/batch";
 import { workerFirstRoutes } from "./contracts/worker-first-routes.ts";
 import { postHogBindings } from "./infrastructure/posthog.ts";
 import { cloudAnalytics } from "./implementation/product-analytics.ts";
+import { frontsBuildAppsPlatform } from "./infrastructure/apps-platform-setting.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 import { reportCloudFailure } from "./implementation/error-reporting.ts";
 import { sentryBindings } from "./infrastructure/sentry.ts";
@@ -148,12 +151,11 @@ import {
   customDomain,
   productionApiWorkerName,
   productionStage,
-  removalRevocationBudgetBindings,
   stageName,
 } from "./infrastructure/stage.ts";
 import { roleHostRoutes } from "./infrastructure/role-hosts.ts";
 import { redirectTo, withRoleHosts } from "./implementation/host-roles.ts";
-import { hasSessionCookie } from "./contracts/browser.ts";
+import { hasSessionCookie } from "./implementation/session-cookie.ts";
 import {
   clientMetadataBinding,
   cloudClientMetadata,
@@ -177,74 +179,40 @@ import {
 
 import { appCatalogBinding } from "./infrastructure/app-catalog.ts";
 import { Api } from "./infrastructure/api-worker.ts";
+import { namedOrganizationsLive } from "./infrastructure/named-organizations.ts";
+import {
+  namedOrganizationRequests,
+  organizationRouteLive,
+} from "./infrastructure/organization-route.ts";
+import {
+  eventRelayDecision,
+  appAuthDecision,
+  authDecision,
+  callbackResolveDecision,
+  forwardWhenNamed,
+  oauthCallbackResolvePath,
+} from "./infrastructure/accounts-forward.ts";
+import type { NamedOrganizations } from "@executor-js/sdk/core";
 import { Dashboard } from "./infrastructure/dashboard-worker.ts";
+import { Formatter } from "./infrastructure/formatter-worker.ts";
+import { Authoring } from "./infrastructure/authoring-worker.ts";
+import { AppCompiler } from "./infrastructure/compiler.ts";
+import { AppData } from "./infrastructure/app-data-worker.ts";
+import { buildReportPath, objectsParameter } from "./contracts/release.ts";
+import { objectBuildReporters } from "./infrastructure/object-builds.ts";
+import {
+  buildReportResponse,
+  gatherBuildReport,
+  releaseOf,
+  workerIdentity,
+} from "./implementation/worker-identity.ts";
 import { cloudSourceFormatter } from "./infrastructure/source-formatter.ts";
 import { cloudAuthoringReference } from "./infrastructure/authoring-reference.ts";
+import { identityBindings } from "./infrastructure/release.ts";
+import { workerCode } from "./infrastructure/deploy-bundles.ts";
 export { Api } from "./infrastructure/api-worker.ts";
 
-export default Api.make(
-  Effect.gen(function* () {
-    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
-    const { dev } = yield* AlchemyContext;
-    const path = yield* Path.Path;
-    const origin = dev ? undefined : new URL(yield* cloudOrigin.pipe(Effect.orDie));
-    const placement = dev
-      ? undefined
-      : { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") };
-    const analytics = yield* postHogBindings;
-    const sentry = yield* sentryBindings;
-    const site = yield* cloudSite;
-    const pinnedName =
-      Option.getOrUndefined(yield* stageName) === productionStage
-        ? { name: productionApiWorkerName }
-        : {};
-    return {
-      main: import.meta.url,
-      ...pinnedName,
-      ...(yield* cloudObservability),
-      env: {
-        ...(yield* telemetryBindings),
-        ...analytics.env,
-        CLOUDFLARE_ACCOUNT_ID: yield* Config.String("CLOUDFLARE_ACCOUNT_ID"),
-        [selfBinding]: Cloudflare.Workers.Self,
-        ...sentry.env,
-        ...(yield* billingBindings),
-        ...(yield* removalStallBindings),
-        ...(yield* authRateLimitSwitchBindings),
-        ...(yield* removalRevocationBudgetBindings),
-        ...(origin === undefined ? {} : yield* clientMetadataBinding.pipe(Effect.orDie)),
-        ...(origin === undefined ? {} : yield* appCatalogBinding),
-      },
-      build: workerBuild("api"),
-      ...(origin === undefined ? {} : { domain: yield* customDomain(origin) }),
-      ...(dev ? {} : yield* roleHostRoutes),
-      ...(placement === undefined ? {} : { placement }),
-      limits: { subrequests: 50_000 },
-      compatibility: {
-        date: "2026-09-08",
-        flags: [
-          "nodejs_compat",
-          "global_fetch_strictly_public",
-          "enable_request_signal",
-          "no_brotli_content_encoding",
-        ],
-      },
-      dev: {
-        host: "127.0.0.1",
-        port: dev ? (yield* cloudDevelopment.pipe(Effect.orDie)).apiPort : 4411,
-        strictPort: true,
-      },
-      assets: {
-        directory: dev
-          ? site.outdir.pipe(Output.map((directory) => path.resolve(directory)))
-          : site.outdir,
-        hash: site.hash.output,
-        notFoundHandling: "none",
-        htmlHandling: "none",
-        runWorkerFirst: workerFirstRoutes,
-      },
-    };
-  }),
+export const apiRuntime = Effect.suspend(() =>
   Effect.gen(function* () {
     const lifetime = yield* previewLifetime;
     const activity = yield* previewActivity;
@@ -266,10 +234,7 @@ export default Api.make(
       Effect.provide(Layer.mergeAll(executor, auth.identity, billing)),
     );
     const removals = Layer.merge(
-      Layer.succeed(
-        OrganizationRemovalStart,
-        startOrganizationRemoval(yield* localRemovalStalls(removal, executor)),
-      ),
+      Layer.succeed(OrganizationRemovalStart, startOrganizationRemoval(removal)),
       yield* cloudOrganizationRemovalRecovery,
     );
     const schedules = yield* cloudSchedules;
@@ -318,7 +283,7 @@ export default Api.make(
           Effect.tap((response) => Ref.set(streamed, response.body._tag === "Stream")),
         );
       });
-    const dataSteps = (yield* cloudDataSteps(auth.agentGrants)).pipe(
+    const dataSteps = (yield* cloudDataSteps).pipe(
       Effect.provide(schedules.layer),
       Effect.provide(executor),
       reportErrors,
@@ -341,7 +306,20 @@ export default Api.make(
       Effect.as(jobCompleted),
       handledJob(Effect.logWarning("Site asset retention failed")),
     );
-    const dashboard = cloudDashboard(yield* Cloudflare.Workers.bindWorker(Dashboard), {
+    const identity = yield* workerIdentity;
+    const build = releaseOf(identity);
+    const renderer = yield* Cloudflare.Workers.bindWorker(Dashboard);
+    const buildReporters = {
+      Api: Effect.succeed(identity),
+      Dashboard: renderer.build(),
+      Formatter: (yield* Cloudflare.Workers.bindWorker(Formatter)).build(),
+      Authoring: (yield* Cloudflare.Workers.bindWorker(Authoring)).build(),
+      AppCompiler: (yield* Cloudflare.Workers.bindWorker(AppCompiler)).build(),
+      AppData: (yield* Cloudflare.Workers.bindWorker(AppData)).build(),
+    };
+    const objectReporters = yield* objectBuildReporters;
+    const dashboard = cloudDashboard(renderer, {
+      build,
       resourceOrigins: auth.resourceOrigins,
       formerPasskeyHost: Option.isSome(auth.hosts.roles)
         ? new URL(auth.hosts.deployment).hostname
@@ -371,13 +349,7 @@ export default Api.make(
       Effect.as(jobCompleted),
       handledJob(Effect.logError("Billing seat reconciliation failed")),
     );
-    const agentGrantExpiry = Effect.gen(function* () {
-      const sql = yield* Effect.flatten(GroupDatabase);
-      yield* expireIdleAgentGrants(auth.agentGrants, "private_hosted").pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-      );
-    }).pipe(
-      Effect.provide(executor),
+    const agentGrantExpiry = expireIdleAgentGrants(auth.agentGrants).pipe(
       reportErrors,
       Effect.scoped,
       Effect.as(jobCompleted),
@@ -394,23 +366,7 @@ export default Api.make(
       handledJob(Effect.logWarning("Tool call log pruning failed")),
     );
     const jobs = yield* cloudBackgroundJobs;
-    yield* jobs.schedule(
-      "* * * * *",
-      "organization-removal",
-      "provisioning",
-      "data-steps",
-      "repository-recovery",
-      "schedule-wake",
-      "site-assets",
-    );
-    yield* jobs.schedule(
-      "*/5 * * * *",
-      "welcome-emails",
-      "workflow-reconcile",
-      "app-domain-heartbeat",
-      "tool-call-log",
-    );
-    yield* jobs.schedule("17 4 * * *", "billing-reconcile", "agent-grant-expiry");
+    yield* jobs.scheduleCrons;
     const backgroundJobs = {
       "organization-removal": organizationRemovals,
       provisioning: dispatch,
@@ -433,10 +389,25 @@ export default Api.make(
       yield* Config.String("EXECUTOR_CATALOG_URL").pipe(Config.option),
     );
     const apiOrigin = auth.resourceOrigins.api[0];
+    const catalogClient =
+      catalogFeedUrl === undefined
+        ? undefined
+        : yield* cachedFeedClient(apiOrigin, catalogFeedUrl, egress.client);
+    const registryPackageRoutes =
+      catalogFeedUrl === undefined || catalogClient === undefined
+        ? packageRegistryRoutes
+        : packageRegistryRoutes.pipe(
+            HttpRouter.provideRequest(
+              Layer.succeed(
+                ExploreCatalog,
+                makeExploreCatalog({ client: catalogClient, feedUrl: catalogFeedUrl, apiOrigin }),
+              ),
+            ),
+          );
     const serverId = yield* serverIdentity("cloud", auth.origin);
     const document = lazyHostedApiDocument(() => executorCloudApiDocument(apiOrigin));
     const authoring = yield* cloudAuthoringReference;
-    const api = cloudApi(document).pipe(
+    const api = cloudApi(document, build).pipe(
       Layer.provide(frameworkDocumentation(authoring)),
       Layer.provide(
         newFormatFrameworkDocumentation(
@@ -456,12 +427,7 @@ export default Api.make(
       HttpRouter.provideRequest(
         catalogLive(
           document.document,
-          catalogFeedUrl === undefined
-            ? egress
-            : {
-                ...egress,
-                client: yield* cachedFeedClient(apiOrigin, catalogFeedUrl, egress.client),
-              },
+          catalogClient === undefined ? egress : { ...egress, client: catalogClient },
           clientMetadata,
           apiOrigin,
           catalogFeedUrl,
@@ -489,24 +455,39 @@ export default Api.make(
     const apiRequest = Effect.suspend(
       () => (apiHandle ??= Effect.runSync(Effect.provideContext(buildApi, apiServices))),
     );
+    const withSql = yield* invocationSql;
+    const authForward = (named: NamedOrganizations) =>
+      authDecision(withSql)(named).pipe(Effect.provide(auth.identity));
     const apiRoutes = HttpRouter.addAll([
       HttpRouter.route("GET", "/openapi.json", apiRequest),
       HttpRouter.route("POST", dashboardBatchPath, apiRequest),
-      HttpRouter.route("*", "/dashboard/api/apps-host/*", dispatchAfterWrites(apiRequest)),
+      HttpRouter.route("*", "/dashboard/api/apps-host/*", apiRequest),
       ...Object.values(HostedRecordsApi.groups).flatMap((group) =>
         Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),
+          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),
         ),
       ),
       ...Object.values(HostedAppsHostApi.groups).flatMap((group) =>
         Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),
+          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),
         ),
       ),
       ...Object.values(ExecutorCloudApi.groups).flatMap((group) =>
-        Object.values(group.endpoints).map((endpoint) =>
-          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),
-        ),
+        Object.values(group.endpoints).map((endpoint) => {
+          const handler =
+            endpoint.path === oauthCallbackResolvePath
+              ? forwardWhenNamed((named) =>
+                  callbackResolveDecision(named).pipe(Effect.provide(executor)),
+                )(apiRequest)
+              : apiRequest;
+          return HttpRouter.route(
+            endpoint.method,
+            endpoint.path,
+            enqueuesProvisioning(endpoint.method, endpoint.path)
+              ? dispatchAfterWrites(handler)
+              : handler,
+          );
+        }),
       ),
     ]);
     // RFC 8414 metadata, at the issuer's path and at the root for clients that look there.
@@ -521,12 +502,10 @@ export default Api.make(
     const mcpRoutes = Layer.mergeAll(
       HttpRouter.add("*", "/mcp", mcp.http),
       HttpRouter.add("*", "/org/:organization/mcp", mcp.http),
-      appsMcpPassThroughRoutes(executor),
       HttpRouter.add("GET", mcpWhoamiPath, mcpWhoami),
       HttpRouter.add("GET", "/.well-known/oauth-protected-resource", mcpProtectedResource),
       HttpRouter.add("GET", "/.well-known/oauth-protected-resource/mcp", mcpProtectedResource),
     ).pipe(HttpRouter.provideRequest(auth.mcpIdentity));
-    const withSql = yield* invocationSql;
     const legacy = legacyMcp(withSql, mcp.http);
     const legacyDiscovery = legacyProtectedResource(withSql);
     const legacyMcpRoutes = Layer.mergeAll(
@@ -557,10 +536,13 @@ export default Api.make(
         desktopProtectedResource,
       ),
     ).pipe(HttpRouter.provideRequest(auth.apiIdentity));
-    const appWebhookRoutes = HttpRouter.add(
-      "*",
-      "/api/webhooks/:appId/:subscriptionId",
-      hostedWebhookCallback,
+    const appWebhookRoutes = Layer.mergeAll(
+      HttpRouter.add("*", "/api/webhooks/:appId/:subscriptionId", hostedWebhookCallback),
+      HttpRouter.add(
+        "POST",
+        `${EVENT_RELAY_PATH}/:subscriptionId`,
+        forwardWhenNamed(eventRelayDecision(withSql))(hostedEventRelayCallback),
+      ),
     ).pipe(HttpRouter.provideRequest(executor), HttpRouter.provideRequest(schedules.layer));
     const withGitAccess = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
       layer.pipe(
@@ -569,7 +551,9 @@ export default Api.make(
         Layer.provide(auth.identity),
         Layer.provide(auth.apiIdentity),
       );
-    const authoringRoutes = withGitAccess(Layer.mergeAll(registryRoutes, gitRoutes));
+    const authoringRoutes = withGitAccess(
+      Layer.mergeAll(registryRoutes, gitRoutes, registryPackageRoutes),
+    );
     const sitePage = Effect.gen(function* () {
       const response = yield* staticDocument();
       if (response.status !== 404) return response;
@@ -587,6 +571,18 @@ export default Api.make(
       HttpRouter.add("POST", "/api/:channel/submit", errorTunnel),
     );
     const routes = Layer.mergeAll(
+      HttpRouter.add(
+        "GET",
+        buildReportPath,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const report = yield* gatherBuildReport(buildReporters);
+          if (!new URL(request.url, "http://localhost").searchParams.has(objectsParameter))
+            return yield* buildReportResponse(report);
+          const objects = yield* gatherBuildReport(objectReporters);
+          return yield* buildReportResponse({ ...report, objects: objects.workers });
+        }),
+      ),
       HttpRouter.add("POST", "/api/internal/app-domains/resume", appDomains.control("resume")),
       HttpRouter.add("POST", "/api/internal/app-domains/drain", appDomains.control("drain")),
       jobs.route((job) => backgroundJobs[job]),
@@ -627,7 +623,9 @@ export default Api.make(
           ? HttpRouter.add(
               "GET",
               route,
-              withAppsHostDashboardView(appUi.signIn(dashboard(null))),
+              withAppsHostDashboardView(
+                forwardWhenNamed(appAuthDecision)(appUi.signIn(dashboard(null))),
+              ),
             ).pipe(
               Layer.provide(requestServices(auth.appSessions).layer),
               HttpRouter.provideRequest(executor),
@@ -644,7 +642,9 @@ export default Api.make(
       HttpRouter.add(
         "*",
         "/api/auth/*",
-        dispatchAfterWrites(withMemberDeparture(auth.handler, executor, memoMap)),
+        dispatchAfterWrites(
+          forwardWhenNamed(authForward)(withMemberDeparture(auth.handler, executor, memoMap)),
+        ),
       ),
       HttpRouter.add(
         "GET",
@@ -659,7 +659,6 @@ export default Api.make(
           publicIdentityCache,
         ),
       ),
-      HttpRouter.add("GET", v1HandoffPath, auth.v1Handoff),
       HttpRouter.add("*", "/api/email/unsubscribe", welcomeEmails.unsubscribe),
       HttpRouter.add(
         "GET",
@@ -705,6 +704,7 @@ export default Api.make(
       appWebhookRoutes,
       publishedSkillRoutes(authoring),
       withGitAccess(registryRoutes),
+      withGitAccess(registryPackageRoutes),
     ).pipe(
       Layer.provide(HttpServer.layerServices),
       toRequestHttpEffect,
@@ -726,6 +726,14 @@ export default Api.make(
       siteTelemetryRoutes,
       publishedSkillRoutes(authoring),
       HttpRouter.addAll([
+        HttpRouter.route("*", issuerAuthorizationPath, redirectTo(auth.origin, 307)),
+        ...issuerBackChannelPaths.map((path) =>
+          HttpRouter.route(
+            "*",
+            path,
+            dispatchAfterWrites(forwardWhenNamed(authForward)(auth.handler)),
+          ),
+        ),
         HttpRouter.route("GET", "/api/oauth/client-id-metadata.json", v1ClientIdMetadata),
         HttpRouter.route("GET", "/api/oauth/client-id-metadata/*", v1ClientIdMetadata),
         HttpRouter.route("GET", "/login", v1SignIn(auth.origin)),
@@ -761,8 +769,10 @@ export default Api.make(
         authKit: v1AuthKitHost(auth.origin),
       },
     );
+    const namedRequests = yield* namedOrganizationRequests;
     return {
       ...appsHostAccountsRpc(executor, memoMap),
+      ...mcpBrowserGrantRpc(auth.mcpBrowserGrant),
       fetch: handle.pipe(
         roleHosts,
         withNotFoundDocument,
@@ -790,6 +800,7 @@ export default Api.make(
         ),
         lifetime.http,
         servedRequest,
+        namedRequests,
       ),
     };
   }).pipe(
@@ -801,7 +812,78 @@ export default Api.make(
         cloudTelemetry,
         Cloudflare.Workers.CronEventSourceLive,
         Digest.layerWebCrypto,
-      ),
+        organizationRouteLive("api"),
+      ).pipe(Layer.provideMerge(namedOrganizationsLive)),
     ),
   ),
+);
+
+export default Api.make(
+  Effect.gen(function* () {
+    if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
+    const { dev } = yield* AlchemyContext;
+    const path = yield* Path.Path;
+    const origin = dev ? undefined : new URL(yield* cloudOrigin.pipe(Effect.orDie));
+    const placement = dev
+      ? undefined
+      : { region: yield* Config.NonEmptyString("CLOUD_PLACEMENT_REGION") };
+    const analytics = yield* postHogBindings("Api");
+    const sentry = yield* sentryBindings("Api");
+    const site = yield* cloudSite;
+    const pinnedName =
+      Option.getOrUndefined(yield* stageName) === productionStage
+        ? { name: productionApiWorkerName }
+        : {};
+    return {
+      ...(yield* workerCode(
+        "Api",
+        import.meta.url,
+        workerBuild("api", { appsPlatform: yield* frontsBuildAppsPlatform.pipe(Effect.orDie) }),
+      )),
+      ...pinnedName,
+      ...(yield* cloudObservability),
+      env: {
+        ...(yield* telemetryBindings("Api")),
+        ...(yield* identityBindings("Api")),
+        ...analytics.env,
+        CLOUDFLARE_ACCOUNT_ID: yield* Config.String("CLOUDFLARE_ACCOUNT_ID"),
+        [selfBinding]: Cloudflare.Workers.Self,
+        ...sentry.env,
+        ...(yield* billingBindings),
+        ...(yield* coloBindings),
+        ...(yield* doLocationHintBinding),
+        ...(yield* authRateLimitSwitchBindings),
+        ...(origin === undefined ? {} : yield* clientMetadataBinding.pipe(Effect.orDie)),
+        ...(origin === undefined ? {} : yield* appCatalogBinding),
+      },
+      ...(origin === undefined ? {} : { domain: yield* customDomain(origin) }),
+      ...(dev ? {} : yield* roleHostRoutes),
+      ...(placement === undefined ? {} : { placement }),
+      limits: { subrequests: 50_000 },
+      compatibility: {
+        date: "2026-09-08",
+        flags: [
+          "nodejs_compat",
+          "global_fetch_strictly_public",
+          "enable_request_signal",
+          "no_brotli_content_encoding",
+        ],
+      },
+      dev: {
+        host: "127.0.0.1",
+        port: dev ? (yield* cloudDevelopment.pipe(Effect.orDie)).apiPort : 4411,
+        strictPort: true,
+      },
+      assets: {
+        directory: dev
+          ? site.outdir.pipe(Output.map((directory) => path.resolve(directory)))
+          : site.outdir,
+        hash: site.hash.output,
+        notFoundHandling: "none",
+        htmlHandling: "none",
+        runWorkerFirst: workerFirstRoutes,
+      },
+    };
+  }),
+  apiRuntime,
 );

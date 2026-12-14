@@ -46,6 +46,13 @@ export interface AppsHost {
     build: string,
     stored: StoredBuild,
   ) => Effect.Effect<void, AppsHostUnavailable>;
+  readonly storePreview: (
+    build: string,
+    preview: StoredPreview,
+  ) => Effect.Effect<void, AppsHostUnavailable>;
+  readonly preview: (
+    build: string,
+  ) => Effect.Effect<Option.Option<StoredPreview>, AppsHostUnavailable>;
   readonly describe: (
     app: string,
     build: string,
@@ -53,6 +60,7 @@ export interface AppsHost {
   readonly deploy: (
     app: string,
     build: string,
+    owner: string,
   ) => Effect.Effect<Result<PreparedBuild>, AppsHostUnavailable>;
   readonly remove: (app: string) => Effect.Effect<void, AppsHostUnavailable>;
   readonly touch: (app: string) => Effect.Effect<void, AppsHostUnavailable>;
@@ -69,6 +77,7 @@ export interface AppsHost {
   ) => Effect.Effect<{ readonly due: number; readonly later: number }, AppsHostUnavailable>;
   readonly events: (app: string) => Effect.Effect<void, AppsHostUnavailable>;
   readonly restart: (app: string) => Effect.Effect<void, AppsHostUnavailable>;
+  readonly restartHost?: Effect.Effect<void>;
   readonly checkSetting: (
     app: string,
     setting: string,
@@ -116,7 +125,7 @@ export interface AppsHost {
 export interface CallSource {
   readonly via: string;
   readonly reference?: string | null | undefined;
-  readonly from?: "gateway" | "address" | "pass-through" | undefined;
+  readonly from?: "gateway" | "address" | undefined;
   readonly approval?: string | null | undefined;
   readonly invocation?: string | undefined;
   readonly build?: string | undefined;
@@ -129,8 +138,6 @@ const describeCall = (request: Request, source: CallSource): Pick<CallContext, "
     kind: "request" as const,
     name: `${request.method} ${new URL(request.url).pathname}`,
   };
-  if (source.from === "pass-through")
-    return { kind: "mcp", name: request.headers.get("mcp-method") ?? address.name };
   if (source.from !== "gateway") return address;
   if (source.via === "internal")
     return { kind: "internal", name: request.headers.get("mcp-method") ?? address.name };
@@ -215,6 +222,16 @@ const VENDOR_GRACE_MS = 10 * 60_000;
 const CHANGES_HEARTBEAT_MS = 25_000;
 const TRACE_HEADERS = ["traceparent", "tracestate", "b3"] as const;
 const StoredBuildJson = Schema.fromJsonString(Schema.Unknown);
+
+export const StoredPreview = Schema.Struct({
+  files: Schema.Array(Schema.Struct({ path: Schema.String, base64: Schema.String })),
+  buildMs: Schema.Number,
+});
+export type StoredPreview = typeof StoredPreview.Type;
+
+const StoredPreviewJson = Schema.fromJsonString(StoredPreview);
+
+export const previewBuildName = (build: string) => `${build}.preview`;
 
 const recordOf = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -397,9 +414,7 @@ export const makeAppsHost = (transport: HostTransport, stores: HostStores): Apps
       ...(described.kind === "tool" && source.revision !== undefined
         ? { revision: source.revision }
         : {}),
-      ...(described.name === "tools/list" && source.from !== "pass-through"
-        ? { readsUnavailableParts: true }
-        : {}),
+      ...(described.name === "tools/list" ? { readsUnavailableParts: true } : {}),
     };
     forwarded.set(CALL_HEADER, JSON.stringify(call));
     forwarded.set(BODY_FRAMES_HEADER, "1");
@@ -474,8 +489,25 @@ export const makeAppsHost = (transport: HostTransport, stores: HostStores): Apps
         Effect.flatMap((content) => stores.builds.put(build, content)),
         Effect.mapError(unavailable),
       ),
+    storePreview: (build, preview) =>
+      Schema.encodeEffect(StoredPreviewJson)(preview).pipe(
+        Effect.flatMap((content) => stores.builds.put(previewBuildName(build), content)),
+        Effect.mapError(unavailable),
+      ),
+    preview: (build) =>
+      stores.builds.get(previewBuildName(build)).pipe(
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.succeedNone,
+            onSome: (content) =>
+              Effect.map(Schema.decodeUnknownEffect(StoredPreviewJson)(content), Option.some),
+          }),
+        ),
+        Effect.mapError(unavailable),
+      ),
     describe: (app, build) => post<Result<AppDescription>>(HostPaths.describe(app), { build }),
-    deploy: (app, build) => post<Result<PreparedBuild>>(HostPaths.deploy(app), { build }),
+    deploy: (app, build, owner) =>
+      post<Result<PreparedBuild>>(HostPaths.deploy(app), { build, owner }),
     remove: (app) =>
       post<Result<null>>(HostPaths.remove(app), {}).pipe(
         Effect.flatMap((removed) =>
@@ -535,7 +567,12 @@ export const makeAppsHost = (transport: HostTransport, stores: HostStores): Apps
       }).pipe(Effect.mapError(unavailable)),
     pruneBuilds: (builds, graceMs) =>
       Effect.gen(function* () {
-        const keep = new Set(builds.map((build) => stores.builds.nameOf(build)));
+        const keep = new Set(
+          builds.flatMap((build) => [
+            stores.builds.nameOf(build),
+            stores.builds.nameOf(previewBuildName(build)),
+          ]),
+        );
         const now = Date.now();
         let removed = 0;
         let removedBytes = 0;

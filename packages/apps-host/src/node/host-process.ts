@@ -8,10 +8,11 @@ import {
 import * as AlchemyPlugin from "@alchemy.run/cloudflare-runtime/core/Plugin";
 import { Internet, InternetLive } from "@alchemy.run/cloudflare-runtime/core/globals/Internet";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ConfigProvider, Effect, FileSystem, Layer, Path, Schema } from "effect";
+import { ConfigProvider, Duration, Effect, FileSystem, Layer, Path, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import type { BuildFailure } from "../contracts/host-api.ts";
 import {
+  appLoadLimit,
   defaultFileLimits,
   defaultHostLimits,
   type FileLimits,
@@ -22,6 +23,7 @@ import {
   fileSystemStores,
   makeAppsHost,
   type AppEgress,
+  type AppsHost,
   type CapabilitiesHandler,
   type HostSocket,
   type HostStart,
@@ -85,42 +87,9 @@ export const startAppsHost = (options: {
   readonly hostLimits?: HostLimits | undefined;
   readonly capabilities?: CapabilitiesHandler | undefined;
   readonly egress?: AppEgress | undefined;
-  readonly unreachableForTest?: boolean | undefined;
-  readonly failedTouchesForTest?: number | undefined;
-  readonly answersLostForTest?: number | undefined;
-  readonly answersEmptiedForTest?: number | undefined;
-  readonly closesLostForTest?: number | undefined;
-  readonly abortCallForTest?:
-    | "before-begin"
-    | "after-begin"
-    | "listing-before-begin"
-    | "request-before-begin"
-    | "request-after-answer"
-    | undefined;
-  readonly abortCallTimesForTest?: number | undefined;
-  readonly newIsolateAfterStopForTest?: number | undefined;
-  readonly wrongAppBuildForTest?: number | undefined;
-  readonly deployPauseForTestMs?: number | undefined;
-  readonly deployAnswerLostForTest?: number | undefined;
-  readonly deployRejectedForTest?: number | undefined;
-  readonly alarmDuringCallsForTestMs?: number | undefined;
-  readonly alarmWritesFailingForTestMs?: number | undefined;
-  readonly settleFailingForTest?: number | undefined;
-  readonly removalMarkFailingForTest?: number | undefined;
-  readonly admittedFailingForTest?: number | undefined;
-  readonly databaseFullForTestMs?: number | undefined;
-  readonly settleLateForTest?: number | undefined;
-  readonly wakeLateForTest?: number | undefined;
-  readonly ingestFailingForTest?: number | undefined;
-  readonly beginFailingForTest?: number | undefined;
-  readonly recordPrunedForTest?: number | undefined;
-  readonly eventsRefusedForTest?: number | undefined;
-  readonly eventsRetryForTestMs?: number | undefined;
-  readonly eventsDroppedForTest?: number | undefined;
-  readonly eventsRefusedOnFirstBuildForTest?: number | undefined;
-  readonly cleanupFailingForTest?: number | undefined;
   readonly shippedVendor?: string | undefined;
   readonly pageMode?: "files" | "surface" | "surface-then-files" | undefined;
+  readonly namedOrganizations?: string | undefined;
 }) =>
   Effect.gen(function* () {
     const path = yield* Path.Path;
@@ -170,6 +139,8 @@ export const startAppsHost = (options: {
           Effect.logInfo(line).pipe(Effect.annotateLogs("source", "app host")),
         );
     };
+    let workerd: { readonly stop: () => void } | undefined;
+    let replaced: (() => void) | undefined;
     const runtime = yield* Layer.build(
       layerLocalRuntime({ directory: options.directory }).pipe(
         Layer.provide(publicEgress),
@@ -213,58 +184,17 @@ export const startAppsHost = (options: {
           JsonBinding.local("PAGE_MODE", options.pageMode ?? "surface-then-files"),
           JsonBinding.local("WAKE_LIMIT_PER_HOUR", limits.wakesPerHour),
           JsonBinding.local("WAKE_SPACING_MS", limits.wakeSpacingMs),
-          JsonBinding.local("LOADED_APPS_LIMIT", limits.loadedApps),
           JsonBinding.local("STARTS_AT_ONCE", limits.startsAtOnce),
           JsonBinding.local("FIRST_RESPONSE_MS", limits.firstResponseMs),
           JsonBinding.local("FIRST_RESPONSE_CEILING_MS", limits.firstResponseCeilingMs),
           JsonBinding.local("DATABASE_BYTES_LIMIT", limits.databaseBytes),
           JsonBinding.local("RECORDS_BYTES_LIMIT", limits.recordsBytes),
-          JsonBinding.local("IDLE_GAP_MS", limits.idleGapMs),
-          JsonBinding.local("IDLE_HOLD_MS", limits.idleHoldMs),
-          JsonBinding.local("FAILED_TOUCHES_FOR_TEST", options.failedTouchesForTest ?? 0),
-          JsonBinding.local("ANSWERS_LOST_FOR_TEST", options.answersLostForTest ?? 0),
-          JsonBinding.local("ANSWERS_EMPTIED_FOR_TEST", options.answersEmptiedForTest ?? 0),
-          JsonBinding.local("CLOSES_LOST_FOR_TEST", options.closesLostForTest ?? 0),
-          JsonBinding.local("ABORT_CALL_FOR_TEST", options.abortCallForTest ?? ""),
-          JsonBinding.local("ABORT_CALL_TIMES_FOR_TEST", options.abortCallTimesForTest ?? 1),
-          JsonBinding.local("WRONG_APP_BUILD_FOR_TEST", options.wrongAppBuildForTest ?? 0),
-          JsonBinding.local(
-            "NEW_ISOLATE_AFTER_STOP_FOR_TEST",
-            options.newIsolateAfterStopForTest ?? 0,
-          ),
-          JsonBinding.local("DEPLOY_PAUSE_FOR_TEST_MS", options.deployPauseForTestMs ?? 0),
-          JsonBinding.local("DEPLOY_ANSWER_LOST_FOR_TEST", options.deployAnswerLostForTest ?? 0),
-          JsonBinding.local("DEPLOY_REJECTED_FOR_TEST", options.deployRejectedForTest ?? 0),
-          JsonBinding.local(
-            "ALARM_DURING_CALLS_FOR_TEST_MS",
-            options.alarmDuringCallsForTestMs ?? 0,
-          ),
-          JsonBinding.local("SETTLE_FAILING_FOR_TEST", options.settleFailingForTest ?? 0),
-          JsonBinding.local(
-            "REMOVAL_MARK_FAILING_FOR_TEST",
-            options.removalMarkFailingForTest ?? 0,
-          ),
-          JsonBinding.local("ADMITTED_FAILING_FOR_TEST", options.admittedFailingForTest ?? 0),
-          JsonBinding.local("DATABASE_FULL_FOR_TEST_MS", options.databaseFullForTestMs ?? 0),
-          JsonBinding.local("SETTLE_LATE_FOR_TEST", options.settleLateForTest ?? 0),
-          JsonBinding.local("WAKE_LATE_FOR_TEST", options.wakeLateForTest ?? 0),
-          JsonBinding.local("INGEST_FAILING_FOR_TEST", options.ingestFailingForTest ?? 0),
-          JsonBinding.local("BEGIN_FAILING_FOR_TEST", options.beginFailingForTest ?? 0),
-          JsonBinding.local("RECORD_PRUNED_FOR_TEST", options.recordPrunedForTest ?? 0),
-          JsonBinding.local("EVENTS_REFUSED_FOR_TEST", options.eventsRefusedForTest ?? 0),
-          JsonBinding.local("EVENTS_RETRY_FOR_TEST_MS", options.eventsRetryForTestMs ?? 0),
-          JsonBinding.local("EVENTS_DROPPED_FOR_TEST", options.eventsDroppedForTest ?? 0),
-          JsonBinding.local(
-            "EVENTS_REFUSED_ON_FIRST_BUILD_FOR_TEST",
-            options.eventsRefusedOnFirstBuildForTest ?? 0,
-          ),
-          JsonBinding.local("CLEANUP_FAILING_FOR_TEST", options.cleanupFailingForTest ?? 0),
-          JsonBinding.local(
-            "ALARM_WRITES_FAILING_FOR_TEST_MS",
-            options.alarmWritesFailingForTestMs ?? 0,
-          ),
           JsonBinding.local("APPS_PRIVATE_FETCH", options.egress?.allowPrivateAppFetch === true),
           JsonBinding.local("APPS_ALLOWED_ORIGINS", [...(options.egress?.allowedOrigins ?? [])]),
+          JsonBinding.local(
+            "EXECUTOR_APPS_PLATFORM_ORGANIZATIONS",
+            options.namedOrganizations ?? "",
+          ),
           Effect.succeed({ name: "PUBLIC_FETCH", service: { name: PUBLIC_EGRESS_SERVICE } }),
           Loopback.local({
             binding: "CONTROL",
@@ -273,11 +203,18 @@ export const startAppsHost = (options: {
           }),
         ],
         logging: { onOutput: options.onOutput ?? output },
-        onRestart: (exit: { exitCode: number | null; signal: string | null; stderr: string }) =>
-          options.onRestart?.(
+        onProcess: (process: { readonly stop: () => void }) => {
+          workerd = process;
+        },
+        onRestart: (exit: { exitCode: number | null; signal: string | null; stderr: string }) => {
+          const waiting = replaced;
+          replaced = undefined;
+          waiting?.();
+          return options.onRestart?.(
             { at: Date.now(), exitCode: exit.exitCode, signal: exit.signal },
             exit.stderr,
-          ),
+          );
+        },
       })
       .pipe(Effect.provideContext(runtime));
     yield* Effect.logInfo("The app host's workerd answers", { origin: origin.toString() }).pipe(
@@ -286,7 +223,7 @@ export const startAppsHost = (options: {
     const send = yield* FetchHttpClient.Fetch;
     const host = makeAppsHost(
       {
-        origin: options.unreachableForTest === true ? "http://127.0.0.1:1" : origin.toString(),
+        origin: origin.toString(),
         secret,
         send: (request) => send(request, { keepalive: false }),
         socket: (url, headers) =>
@@ -294,7 +231,21 @@ export const startAppsHost = (options: {
       },
       stores,
     );
-    return host;
+    return {
+      ...host,
+      restartHost: Effect.gen(function* () {
+        yield* Effect.logWarning(
+          "Restarting the app host's workerd: a step outlived its bound",
+        ).pipe(Effect.annotateLogs("source", "app host"));
+        yield* Effect.callback<void>((resume) => {
+          replaced = () => resume(Effect.void);
+          workerd?.stop();
+        }).pipe(Effect.timeout(Duration.millis(appLoadLimit.ms)), Effect.ignore);
+        yield* Effect.logInfo("The app host's workerd was replaced and answers again").pipe(
+          Effect.annotateLogs("source", "app host"),
+        );
+      }),
+    } satisfies AppsHost;
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)));
 
 export type { BuildFailure };

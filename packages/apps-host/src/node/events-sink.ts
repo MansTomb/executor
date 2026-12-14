@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import type { AppEventType } from "@executor-js/mcp";
 import { SqlClient } from "effect/sql";
 import {
   StorageError,
@@ -194,3 +195,36 @@ export const recordAppEvents =
           }),
       ),
     );
+
+export const declaredEventTypesByApp = (
+  executor: Executor,
+  apps: ReadonlyArray<{ readonly id: AppId; readonly slug: string }>,
+): Effect.Effect<
+  ReadonlyArray<{ readonly app: AppId; readonly events: ReadonlyArray<AppEventType> }>,
+  StorageError
+> =>
+  Effect.forEach(
+    apps,
+    (app) =>
+      executor.events.definitions({ app: app.id }).pipe(
+        Effect.map((definitions) => ({
+          app: app.id,
+          events: definitions.map((definition): AppEventType => ({
+            slug: app.slug,
+            name: definition.name,
+            description: definition.description,
+            filters: definition.filters as Readonly<Record<string, unknown>>,
+            payload: definition.payload as Readonly<Record<string, unknown>>,
+          })),
+        })),
+      ),
+    { concurrency: 4 },
+  );
+
+export const declaredEventTypes = (
+  executor: Executor,
+  apps: ReadonlyArray<{ readonly id: AppId; readonly slug: string }>,
+): Effect.Effect<ReadonlyArray<AppEventType>, StorageError> =>
+  declaredEventTypesByApp(executor, apps).pipe(
+    Effect.map((each) => each.flatMap((declared) => declared.events)),
+  );

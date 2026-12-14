@@ -24,10 +24,6 @@ const acquire =
         directory: path.resolve(directory, "workerd"),
         blobs,
         executor,
-        legacyDataDirectories: [
-          path.resolve(directory, "app-data"),
-          path.resolve(directory, "workflow-engine"),
-        ],
         allowPrivateAppFetch: yield* allowPrivateAppFetch,
         encryptionKey: yield* Config.Redacted("EXECUTOR_ENCRYPTION_KEY"),
         ...Option.match(yield* npmRegistry, {
@@ -54,6 +50,13 @@ export const selfHostExecutor = (egress: HostEgress, appsPlatform: boolean) =>
   appsPlatform
     ? Layer.merge(
         selfHostExecutorServices(egress, acquire(true), selfHostAppsHostOnBun),
-        Layer.effect(McpBackendExtension, Effect.map(SqlClient.SqlClient, selfHostMcpExtension)),
+        Layer.effect(
+          McpBackendExtension,
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const origin = yield* Config.String("BETTER_AUTH_URL").pipe(Effect.orDie);
+            return selfHostMcpExtension(sql, origin);
+          }),
+        ),
       )
     : selfHostExecutorServices(egress, acquire(false));

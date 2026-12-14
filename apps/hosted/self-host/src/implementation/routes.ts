@@ -4,7 +4,6 @@ import {
   drainProvisioning,
   selfHostProvisioningServices,
 } from "@executor-js/hosted-server/provisioning";
-import { Schedule } from "effect";
 import { executorSelfHostApiDocument } from "../contracts/api.ts";
 import {
   startScheduleWorker,
@@ -28,11 +27,11 @@ import {
   clientMetadataDocumentPath,
   clientMetadataSetting,
   authSettings,
+  hostedEventRelayCallback,
   hostedWebhookCallback,
   catalogLive,
   hostedMiddlewareLive,
   mcpProtectedResource,
-  mcpAppProtectedResource,
   mcpWhoami,
   mcpWhoamiPath,
   mcpAuthorizationServer,
@@ -61,7 +60,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { appUiBaseUrl } from "../contracts/config.ts";
 import { catalogFeedSetting } from "@executor-js/catalog/contracts";
 import { type HostEgress } from "@executor-js/utils/url-policy";
-import { Config, Effect, Layer, Option } from "effect";
+import { Config, Effect, Layer, Option, Queue } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { withHostPipeline } from "@executor-js/dashboard-start/in-process";
 import { selfHostApi } from "./api.ts";
@@ -69,7 +68,7 @@ import { selfHostMcp } from "../mcp.ts";
 import { SelfHostAuth } from "../auth.ts";
 import { selfHostAnalytics } from "./product-analytics.ts";
 
-import type { SourceTextFile as SourceFile } from "@executor-js/sdk/core";
+import { EVENT_RELAY_PATH, type SourceTextFile as SourceFile } from "@executor-js/sdk/core";
 import { SelfHostRegistry, type selfHostExecutorServices } from "./executor-services.ts";
 import type { selfHostAppAddress } from "./apps-host.ts";
 import {
@@ -122,13 +121,27 @@ export const selfHostRouteMap = <DashboardE, DashboardR>(options: {
     const wake = scheduler.wakeWebhookSources.pipe(
       Effect.withSpan("schedule.wake", { attributes: { "executor.schedule.wake": "change" } }),
     );
-    yield* drainProvisioning(selfHostProvisioningServices).pipe(
-      Effect.catch(() => Effect.logWarning("Provisioning queue processing failed")),
-      Effect.repeat(Schedule.spaced("1 second")),
+    const provisioningWakes = yield* Queue.dropping<void>(1);
+    const drainProvisioningNow = drainProvisioning(selfHostProvisioningServices).pipe(
+      Effect.catch(() =>
+        Effect.as(Effect.logWarning("Provisioning queue processing failed"), false),
+      ),
       Effect.provideService(ScheduleWakeup, wake),
       Effect.provide(executorServices),
-      Effect.forkScoped,
     );
+    // external: provisioning rows are inserted by triggers on `organization`, `member`,
+    // and `user`; Better Auth writes and user removal are the only requests that change
+    // those rows, so only they wake the drain. The slower idle pass recovers the rest.
+    const enqueuesProvisioning = (method: string, pathname: string) =>
+      !["GET", "HEAD", "OPTIONS"].includes(method) &&
+      (pathname.startsWith("/api/auth/") || (method === "DELETE" && pathname === "/api/user"));
+    yield* Effect.gen(function* () {
+      while (true) {
+        const moreMayBeDue = yield* drainProvisioningNow;
+        if (moreMayBeDue) continue;
+        yield* Effect.race(Queue.take(provisioningWakes), Effect.sleep("30 seconds"));
+      }
+    }).pipe(Effect.forkScoped);
     const clientMetadata = yield* clientMetadataSetting({
       origin: auth.origin,
       oauthRedirectUri: Option.getOrUndefined((yield* authSettings).oauthRedirectUri),
@@ -186,23 +199,9 @@ export const selfHostRouteMap = <DashboardE, DashboardR>(options: {
             Layer.provide(auth.identity),
             Layer.provide(auth.apiIdentity),
           );
-    const passThrough = options.appsHost?.passThrough(executor);
-    const passThroughRoutes =
-      passThrough === undefined
-        ? []
-        : [
-            HttpRouter.add("*", "/mcp/apps/:slug", passThrough),
-            HttpRouter.add("*", "/org/:organization/mcp/apps/:slug", passThrough),
-            HttpRouter.add(
-              "GET",
-              "/.well-known/oauth-protected-resource/mcp/apps/:slug",
-              mcpAppProtectedResource,
-            ),
-          ];
     const mcpRoutes = Layer.mergeAll(
       HttpRouter.add("*", "/mcp", mcp.http),
       HttpRouter.add("*", "/org/:organization/mcp", mcp.http),
-      ...passThroughRoutes,
       HttpRouter.add("GET", mcpWhoamiPath, mcpWhoami),
       HttpRouter.add("GET", "/.well-known/oauth-protected-resource", mcpProtectedResource),
       HttpRouter.add("GET", "/.well-known/oauth-protected-resource/mcp", mcpProtectedResource),
@@ -229,6 +228,9 @@ export const selfHostRouteMap = <DashboardE, DashboardR>(options: {
       appsHostApi,
       browserTelemetry.pipe(HttpRouter.provideRequest(auth.identity)),
       HttpRouter.add("*", "/api/webhooks/:appId/:subscriptionId", hostedWebhookCallback).pipe(
+        HttpRouter.provideRequest(executorServices),
+      ),
+      HttpRouter.add("POST", `${EVENT_RELAY_PATH}/:subscriptionId`, hostedEventRelayCallback).pipe(
         HttpRouter.provideRequest(executorServices),
       ),
       HttpRouter.add("*", "/api/auth/*", auth.handler),
@@ -312,7 +314,16 @@ export const selfHostRouteMap = <DashboardE, DashboardR>(options: {
           )(appsToday);
     const product = yield* HttpRouter.toHttpEffect(productRoutes).pipe(
       Effect.provideService(Layer.CurrentMemoMap, yield* Layer.makeMemoMap),
-      Effect.map((handler) => handler.pipe(Effect.provideService(ScheduleWakeup, wake))),
+      Effect.map((handler) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const response = yield* handler.pipe(Effect.provideService(ScheduleWakeup, wake));
+          const target = HttpServerRequest.toURL(request);
+          if (Option.isSome(target) && enqueuesProvisioning(request.method, target.value.pathname))
+            yield* Queue.offer(provisioningWakes, undefined);
+          return response;
+        }),
+      ),
     );
     const routes = HttpRouter.add(
       "*",

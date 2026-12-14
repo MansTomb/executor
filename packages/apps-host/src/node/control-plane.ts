@@ -1,12 +1,14 @@
-import { Clock, Deferred, Duration, Effect, Layer, Option, Ref, Schedule, Schema } from "effect";
+import { Clock, Deferred, Duration, Effect, Option, Schedule, Schema } from "effect";
 import {
   AnswerLost,
   AppHostFailed,
   AppHostUnanswered,
   PlatformStopped,
 } from "../contracts/host-api.ts";
-import { McpClient, McpClientError, McpProtocol } from "effect/ai";
-import { FetchHttpClient } from "effect/http";
+import { McpClient, McpClientError, McpProtocol, McpSchema } from "effect/ai";
+import { hostHttpClient } from "./host-fetch.ts";
+import { HttpClient } from "effect/http";
+import { executorClientExtensions, visibleToModel } from "@executor-js/mcp";
 import { SqlClient } from "effect/sql";
 import {
   AppId,
@@ -65,6 +67,7 @@ import type { PublicRateLimit } from "./rate-limit.ts";
 import type { VersionStore } from "./version-store.ts";
 import { AppsHostUnavailable } from "../contracts/errors.ts";
 import {
+  appLoadLimit,
   defaultHostLimits,
   defaultMemberListLimits,
   type HostLimits,
@@ -78,7 +81,11 @@ import {
   forgetApp,
   readActive,
   readActiveIds,
+  readListedTool,
+  readListedTools,
+  readPageTools,
   type ActiveId,
+  type PageTools,
   liveBuilds,
   markFailed,
   readPending,
@@ -93,6 +100,7 @@ import {
   claimMemberRefresh,
   markPerMember,
   readMemberList,
+  readMemberTool,
   memberLinks,
   touchMemberList,
   evictMemberLists,
@@ -124,6 +132,10 @@ type ToolSearchStore = Parameters<typeof toolSearchIndex>[0];
 export { NEW_FORMAT_MAJOR };
 
 export const REFRESH_EVERY_MS = 60_000;
+// external: a 2026-07-28 MCP server answers tools/list with ttlMs 0 unless its author sets a cache hint, and earlier revisions send none; both mean no hint, not an already stale listing.
+export const LISTING_FRESH_FOR_MS = 5 * 60_000;
+const listingFreshForMs = (ttlMs: number | null) =>
+  ttlMs !== null && ttlMs > 0 ? ttlMs : LISTING_FRESH_FOR_MS;
 const memberListedTools = 50_000;
 const memberListedPages = 1_000;
 const memberListedBytes = 32 * 1024 * 1024;
@@ -153,39 +165,67 @@ const recordOf = (value: unknown): Record<string, unknown> | undefined =>
     ? (value as Record<string, unknown>)
     : undefined;
 
-const withCallParams = (
-  init: RequestInit | undefined,
-  extra: Readonly<Record<string, unknown>>,
-): RequestInit | undefined => {
-  const body = init?.body;
-  const text =
-    typeof body === "string"
-      ? body
-      : body instanceof Uint8Array || body instanceof ArrayBuffer
-        ? new TextDecoder().decode(body)
-        : undefined;
-  if (text === undefined) return init;
-  const message = recordOf(JSON.parse(text));
-  if (message?.method !== "tools/call") return init;
+const bodyText = (body: RequestInit["body"]): string | undefined =>
+  typeof body === "string"
+    ? body
+    : body instanceof Uint8Array || body instanceof ArrayBuffer
+      ? new TextDecoder().decode(body)
+      : undefined;
+
+const messageOf = (body: RequestInit["body"]): Record<string, unknown> | undefined => {
+  const text = bodyText(body);
+  return text === undefined ? undefined : recordOf(parsedJson(text));
+};
+
+const CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+const PROTOCOL_VERSION = "2026-07-28";
+const CLIENT_INFO = { name: "executor", version: "1.0.0" } as const;
+
+const extendedMessage = (
+  message: Record<string, unknown>,
+  extra: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> => {
   const params = recordOf(message.params) ?? {};
-  const meta = recordOf(params._meta) ?? {};
-  const extraMeta = recordOf(extra._meta) ?? {};
-  const merged: Record<string, unknown> = { ...meta };
-  for (const [key, value] of Object.entries(extraMeta))
-    merged[key] = { ...recordOf(meta[key]), ...recordOf(value) };
+  const applied = message.method === "tools/call" && extra !== undefined ? extra : undefined;
+  const merged = applied === undefined ? params : { ...params, ...applied };
+  const meta: Record<string, unknown> = { ...recordOf(params._meta) };
+  if (applied !== undefined)
+    for (const [key, value] of Object.entries(recordOf(applied._meta) ?? {}))
+      meta[key] = { ...recordOf(meta[key]), ...recordOf(value) };
+  const capabilities = recordOf(meta[CLIENT_CAPABILITIES]) ?? {};
   return {
-    ...init,
-    body: JSON.stringify({ ...message, params: { ...params, ...extra, _meta: merged } }),
+    ...message,
+    params: {
+      ...merged,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion":
+          meta["io.modelcontextprotocol/protocolVersion"] ?? PROTOCOL_VERSION,
+        "io.modelcontextprotocol/clientInfo":
+          meta["io.modelcontextprotocol/clientInfo"] ?? CLIENT_INFO,
+        ...meta,
+        [CLIENT_CAPABILITIES]: {
+          ...capabilities,
+          extensions: { ...recordOf(capabilities.extensions), ...executorClientExtensions },
+        },
+      },
+    },
   };
 };
 
-const withExtra =
-  (
-    send: typeof globalThis.fetch,
-    extra: Readonly<Record<string, unknown>>,
-  ): typeof globalThis.fetch =>
-  (input, init) =>
-    send(input, withCallParams(init, extra));
+type WatchedFetch = (
+  input: Parameters<typeof fetch>[0],
+  init?: Parameters<typeof fetch>[1],
+  message?: Record<string, unknown>,
+) => Promise<Response>;
+
+const withExecutorExtensions =
+  (send: WatchedFetch, extra?: Readonly<Record<string, unknown>>): typeof globalThis.fetch =>
+  (input, init) => {
+    const message = messageOf(init?.body);
+    if (message === undefined || typeof message.method !== "string") return send(input, init);
+    const changed = extendedMessage(message, extra);
+    return send(input, { ...init, body: JSON.stringify(changed) }, changed);
+  };
 
 const MCP_PENDING_TEXT_LIMIT = 4 * 1024 * 1024;
 
@@ -390,6 +430,17 @@ const skillsOf = (files: Readonly<Record<string, string>>): ReadonlyArray<Stored
   });
 };
 
+interface Watched {
+  readonly fetch: typeof globalThis.fetch;
+  readonly seen: { stop?: PlatformStopped | AppHostFailed; lost?: AnswerLost };
+  readonly closingAnswers: ReadonlyArray<{
+    readonly invocation: string;
+    readonly outcome: "ok" | "tool_error";
+    readonly status: number;
+    readonly durationMs: number;
+  }>;
+}
+
 export interface ControlPlane {
   readonly host: Effect.Effect<AppsHost, StorageError>;
   readonly active: (app: string) => Effect.Effect<ActiveDeployment | undefined, StorageError>;
@@ -400,6 +451,16 @@ export interface ControlPlane {
   readonly activeIdsFor: (
     apps: ReadonlyArray<string> | "all",
   ) => Effect.Effect<ReadonlyArray<ActiveId>, StorageError>;
+  readonly tools: (
+    deployment: ActiveDeployment,
+  ) => Effect.Effect<ReadonlyArray<McpTool>, StorageError>;
+  readonly tool: (
+    deployment: ActiveDeployment,
+    name: string,
+  ) => Effect.Effect<McpTool | undefined, StorageError>;
+  readonly pageTools: (
+    apps: ReadonlyArray<string> | "all",
+  ) => Effect.Effect<ReadonlyArray<PageTools>, StorageError>;
   readonly deploy: (input: {
     readonly app: App;
     readonly files: SourceFiles;
@@ -418,15 +479,32 @@ export interface ControlPlane {
   readonly freshen: (app: string, alreadyRead?: ActiveDeployment) => Effect.Effect<boolean>;
   readonly freshenLater: (app: string, known?: ActiveDeployment) => Effect.Effect<void>;
   readonly relist: (app: string) => Effect.Effect<ActiveDeployment | undefined, ListingFailed>;
-  readonly resendPauseForTestMs?: number | undefined;
   readonly memberList: (
     deployment: ActiveDeployment,
     caller: CallerIdentity,
   ) => Effect.Effect<MemberList, ListingFailed | MemberListTooLarge | StorageError>;
-  readonly memberTools: (
+  readonly memberTool: (
     deployment: ActiveDeployment,
     caller: CallerIdentity,
-  ) => Effect.Effect<ReadonlyArray<McpTool> | undefined, StorageError>;
+    name: string,
+  ) => Effect.Effect<McpTool | undefined, StorageError>;
+  readonly callTool: (
+    app: string,
+    path: string,
+    identity: CallerIdentity | undefined,
+    call: {
+      readonly name: string;
+      readonly description?: string | undefined;
+      readonly inputSchema: unknown;
+      readonly arguments: unknown;
+    },
+    observe?: (message: unknown) => void,
+    extra?: Readonly<Record<string, unknown>>,
+    source?: CallSource,
+  ) => Effect.Effect<
+    ToolCallAnswer,
+    McpClientError.McpClientError | StorageError | PlatformStopped | AppHostFailed | AnswerLost
+  >;
   readonly approvals: {
     readonly record: (
       row: Parameters<typeof recordApproval>[0],
@@ -476,6 +554,16 @@ export interface MemberList {
   readonly unavailable: ReadonlyArray<UnavailablePart> | null;
 }
 
+export interface ToolCallAnswer {
+  readonly content: ReadonlyArray<unknown>;
+  readonly structuredContent?: unknown;
+  readonly _meta?: unknown;
+  readonly isError?: boolean | undefined;
+  readonly resultType?: unknown;
+  readonly inputRequests?: unknown;
+  readonly requestState?: unknown;
+}
+
 const CALLER_REQUIRED = -32001;
 
 const callerRequired = (error: unknown) => {
@@ -518,12 +606,6 @@ export const makeControlPlane = (options: {
   readonly toolSearch: ToolSearchStore;
   readonly appUrl: (app: App) => Effect.Effect<string>;
   readonly identity: (owner: string) => CallerIdentity;
-  readonly failActivationWrite?: number | undefined;
-  readonly failActivationWriteForMs?: number | undefined;
-  readonly recordPauseForTestMs?: number | undefined;
-  readonly resendPauseForTestMs?: number | undefined;
-  readonly failLookupsForTest?: boolean | undefined;
-  readonly buildIdForTest?: string | undefined;
   readonly pages?: AppsHostPages | undefined;
   readonly refreshEveryMs?: number | undefined;
   readonly checkDescription?:
@@ -537,17 +619,12 @@ export const makeControlPlane = (options: {
   readonly storeGraceMs?: number | undefined;
   readonly accountsUrl?: ((app: string) => Effect.Effect<string, StorageError>) | undefined;
   readonly memberListLimits?: MemberListLimits | undefined;
-  readonly memberStorePauseForTest?: Duration.Duration | undefined;
-  readonly memberPointerPauseForTest?: Duration.Duration | undefined;
-  readonly memberRefreshPauseForTest?: Duration.Duration | undefined;
   readonly memberRefreshEveryMs?: number | undefined;
 }) =>
   Effect.gen(function* () {
     const { sql } = options;
     const memberRefreshMs = options.memberRefreshEveryMs ?? MEMBER_REFRESH_EVERY_MS;
     const memberLimits = options.memberListLimits ?? defaultMemberListLimits;
-    const refreshPausedForTest = yield* Ref.make(false);
-    const pointerPausedForTest = yield* Ref.make(false);
     const host = options.host.pipe(Effect.mapError(() => new StorageError()));
     const migratedByDeadDeploy = (running: AppsHost, app: string, build: string) =>
       running.records(app, { op: "health" }).pipe(
@@ -573,41 +650,6 @@ export const makeControlPlane = (options: {
         withSql,
         Effect.mapError(() => new StorageError()),
       );
-    const methodOf = (body: unknown): string | undefined => {
-      const text =
-        typeof body === "string"
-          ? body
-          : body instanceof Uint8Array || body instanceof ArrayBuffer
-            ? new TextDecoder().decode(body)
-            : undefined;
-      if (text === undefined) return undefined;
-      try {
-        const message = JSON.parse(text) as { readonly method?: unknown };
-        return typeof message.method === "string" ? message.method : undefined;
-      } catch {
-        return undefined;
-      }
-    };
-    const lookup = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
-      options.failLookupsForTest === true ? Effect.fail(new StorageError()) : storage(effect);
-    const answerAwaited = (body: unknown): string | number | undefined => {
-      const text =
-        typeof body === "string"
-          ? body
-          : body instanceof Uint8Array || body instanceof ArrayBuffer
-            ? new TextDecoder().decode(body)
-            : undefined;
-      if (text === undefined) return undefined;
-      try {
-        const message = JSON.parse(text) as { readonly id?: unknown; readonly method?: unknown };
-        return typeof message.method === "string" &&
-          (typeof message.id === "string" || typeof message.id === "number")
-          ? message.id
-          : undefined;
-      } catch {
-        return undefined;
-      }
-    };
     const answers = (
       value: unknown,
       id: string | number,
@@ -622,149 +664,131 @@ export const makeControlPlane = (options: {
           ? ("tool_error" as const)
           : ("ok" as const)
         : undefined;
-    const mcp: ControlPlane["mcp"] = (
-      app,
-      path,
-      identity,
-      work,
-      observe,
-      extra,
-      source = { via: "agent" },
-      client,
-    ) =>
-      Effect.flatMap(host, (running) => {
-        const seen: { stop?: PlatformStopped | AppHostFailed; lost?: AnswerLost } = {};
-        const closingAnswers: Array<{
-          readonly invocation: string;
-          readonly outcome: "ok" | "tool_error";
-          readonly status: number;
-          readonly durationMs: number;
-        }> = [];
-        const base = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-          const invocation =
-            source.invocation !== undefined && methodOf(init?.body) === "tools/call"
-              ? source.invocation
-              : crypto.randomUUID();
-          return {
-            invocation,
-            sent: running.fetchFor(app, identity, { ...source, from: "gateway", invocation })(
-              input,
-              init,
-            ),
-          };
-        };
-        const remember = (error: unknown) => {
-          if (error instanceof PlatformStopped) seen.stop = error;
-          else if (error instanceof AppHostFailed && seen.stop === undefined) seen.stop = error;
-          return error;
-        };
-        const watched = (
-          input: Parameters<typeof fetch>[0],
-          init?: Parameters<typeof fetch>[1],
-        ) => {
-          const startedAt = Date.now();
-          const { invocation, sent } = base(input, init);
-          const id = answerAwaited(init?.body);
-          return sent.then(
-            (response) => {
-              const answered = response.status >= 200 && response.status < 300;
-              const awaited = answered && id !== undefined;
-              const notArrived = (why: string) => {
-                seen.lost = new AnswerLost(response.status, invocation, why);
-              };
-              if (response.body === null) {
-                if (awaited) notArrived("the response had no body");
-                return response;
-              }
-              const reader = response.body.getReader();
-              const decoder = new TextDecoder();
-              const inspected = awaited || observe !== undefined;
-              const messages = mcpMessages(response.headers.get("content-type") ?? "");
-              let found = false;
-              const seenMessage = (message: unknown) => {
-                observe?.(message);
-                if (!awaited || found || id === undefined || !answers(message, id)) return;
-                found = true;
-                const outcome = answeredOutcome(message);
-                if (outcome !== undefined)
-                  closingAnswers.push({
-                    invocation,
-                    outcome,
-                    status: response.status,
-                    durationMs: Date.now() - startedAt,
-                  });
-              };
-              return new Response(
-                new ReadableStream<Uint8Array>({
-                  pull: (controller) =>
-                    reader.read().then(
-                      (chunk) => {
-                        if (chunk.done) {
-                          if (inspected) {
-                            for (const message of messages.push(decoder.decode()))
-                              seenMessage(message);
-                            for (const message of messages.end()) seenMessage(message);
-                          }
-                          if (awaited && !found)
-                            notArrived(
-                              messages.overflowed()
-                                ? `an MCP message in the response was longer than ${MCP_PENDING_TEXT_LIMIT} characters, so Executor stopped reading it`
-                                : "the response ended without a complete MCP message",
-                            );
-                          controller.close();
-                          return;
-                        }
-                        if (inspected)
-                          for (const message of messages.push(
-                            decoder.decode(chunk.value, { stream: true }),
-                          ))
+    const watcher = (
+      running: AppsHost,
+      app: string,
+      identity: CallerIdentity | undefined,
+      observe: ((message: unknown) => void) | undefined,
+      extra: Readonly<Record<string, unknown>> | undefined,
+      source: CallSource = { via: "agent" },
+    ): Watched => {
+      const seen: Watched["seen"] = {};
+      const closingAnswers: Array<{
+        readonly invocation: string;
+        readonly outcome: "ok" | "tool_error";
+        readonly status: number;
+        readonly durationMs: number;
+      }> = [];
+      const remember = (error: unknown) => {
+        if (error instanceof PlatformStopped) seen.stop = error;
+        else if (error instanceof AppHostFailed && seen.stop === undefined) seen.stop = error;
+        return error;
+      };
+      const watched: WatchedFetch = (input, init, message = messageOf(init?.body)) => {
+        const method = typeof message?.method === "string" ? message.method : undefined;
+        const invocation =
+          source.invocation !== undefined && method === "tools/call"
+            ? source.invocation
+            : crypto.randomUUID();
+        const id =
+          method !== undefined &&
+          (typeof message?.id === "string" || typeof message?.id === "number")
+            ? message.id
+            : undefined;
+        const startedAt = Date.now();
+        const sent = running.fetchFor(app, identity, { ...source, from: "gateway", invocation })(
+          input,
+          init,
+        );
+        return sent.then(
+          (response) => {
+            const answered = response.status >= 200 && response.status < 300;
+            const awaited = answered && id !== undefined;
+            const notArrived = (why: string) => {
+              seen.lost = new AnswerLost(response.status, invocation, why);
+            };
+            if (response.body === null) {
+              if (awaited) notArrived("the response had no body");
+              return response;
+            }
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            const inspected = awaited || observe !== undefined;
+            const messages = mcpMessages(response.headers.get("content-type") ?? "");
+            let found = false;
+            const seenMessage = (message: unknown) => {
+              observe?.(message);
+              if (!awaited || found || id === undefined || !answers(message, id)) return;
+              found = true;
+              const outcome = answeredOutcome(message);
+              if (outcome !== undefined)
+                closingAnswers.push({
+                  invocation,
+                  outcome,
+                  status: response.status,
+                  durationMs: Date.now() - startedAt,
+                });
+            };
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                pull: (controller) =>
+                  reader.read().then(
+                    (chunk) => {
+                      if (chunk.done) {
+                        if (inspected) {
+                          for (const message of messages.push(decoder.decode()))
                             seenMessage(message);
-                        controller.enqueue(chunk.value);
-                      },
-                      (error: unknown) => {
+                          for (const message of messages.end()) seenMessage(message);
+                        }
                         if (awaited && !found)
-                          notArrived(error instanceof Error ? error.message : String(error));
-                        controller.error(remember(error));
-                      },
-                    ),
-                  cancel: (reason) => reader.cancel(reason),
-                }),
-                response,
-              );
-            },
-            (error: unknown) => {
-              throw remember(error);
-            },
-          );
-        };
-        return Effect.flatMap(McpClient.McpClient, work).pipe(
-          Effect.provide(
-            McpClient.layerHttp({
-              name: "executor",
-              version: "1.0.0",
-              url: `http://app.internal${path}`,
-              protocol: McpProtocol.v2026_07_28,
-              discoveryLimits: { maxPages: memberListedPages, maxItems: memberListedTools },
-              maxMessageBytes: memberListedBytes,
-              ...(client?.skills === true ? { extensions: { skills: true } } : {}),
-            }).pipe(
-              Layer.provide(Layer.fresh(FetchHttpClient.layer)),
-              Layer.provide(
-                Layer.succeed(
-                  FetchHttpClient.Fetch,
-                  extra === undefined ? watched : withExtra(watched, extra),
-                ),
-              ),
-            ),
-          ),
-          Effect.mapError((error) => seen.lost ?? seen.stop ?? error),
+                          notArrived(
+                            messages.overflowed()
+                              ? `an MCP message in the response was longer than ${MCP_PENDING_TEXT_LIMIT} characters, so Executor stopped reading it`
+                              : "the response ended without a complete MCP message",
+                          );
+                        controller.close();
+                        return;
+                      }
+                      if (inspected)
+                        for (const message of messages.push(
+                          decoder.decode(chunk.value, { stream: true }),
+                        ))
+                          seenMessage(message);
+                      controller.enqueue(chunk.value);
+                    },
+                    (error: unknown) => {
+                      if (awaited && !found)
+                        notArrived(error instanceof Error ? error.message : String(error));
+                      controller.error(remember(error));
+                    },
+                  ),
+                cancel: (reason) => reader.cancel(reason),
+              }),
+              response,
+            );
+          },
+          (error: unknown) => {
+            throw remember(error);
+          },
+        );
+      };
+      return { fetch: withExecutorExtensions(watched, extra), seen, closingAnswers };
+    };
+    const closing =
+      (watching: Watched, running: AppsHost, app: string) =>
+      <A, E, R>(work: Effect.Effect<A, E, R>) =>
+        work.pipe(
+          Effect.mapError((error) => {
+            const { lost, stop } = watching.seen;
+            return lost ?? stop ?? error;
+          }),
           Effect.ensuring(
             Effect.suspend(() =>
-              closingAnswers.length === 0
+              watching.closingAnswers.length === 0
                 ? Effect.void
                 : background(
                     Effect.forEach(
-                      closingAnswers,
+                      watching.closingAnswers,
                       (row) =>
                         running.records(app, { op: "answered", ...row }).pipe(
                           Effect.catch((error) =>
@@ -781,6 +805,120 @@ export const makeControlPlane = (options: {
             ),
           ),
         );
+    const mcp: ControlPlane["mcp"] = (app, path, identity, work, observe, extra, source, client) =>
+      Effect.flatMap(host, (running) => {
+        const watching = watcher(running, app, identity, observe, extra, source);
+        return closing(
+          watching,
+          running,
+          app,
+        )(
+          Effect.flatMap(McpClient.McpClient, work).pipe(
+            Effect.provide(
+              McpClient.layerHttp({
+                name: "executor",
+                version: "1.0.0",
+                url: `http://app.internal${path}`,
+                protocol: McpProtocol.v2026_07_28,
+                discoveryLimits: { maxPages: memberListedPages, maxItems: memberListedTools },
+                maxMessageBytes: memberListedBytes,
+                ...(client?.skills === true ? { extensions: { skills: true } } : {}),
+              }),
+            ),
+            Effect.provideService(HttpClient.HttpClient, hostHttpClient(watching.fetch)),
+          ),
+        );
+      });
+    const toolAnswerOf = (
+      result: unknown,
+    ): Effect.Effect<ToolCallAnswer, McpClientError.McpClientError> => {
+      const record = recordOf(result);
+      if (record?.resultType === "input_required")
+        return Effect.succeed({
+          content: [],
+          resultType: "input_required",
+          ...(record.inputRequests === undefined ? {} : { inputRequests: record.inputRequests }),
+          ...(record.requestState === undefined ? {} : { requestState: record.requestState }),
+        });
+      return Schema.decodeUnknownEffect(McpSchema.CallToolResult)(result).pipe(
+        Effect.map((decoded): ToolCallAnswer => ({
+          content: decoded.content,
+          ...(decoded.structuredContent === undefined
+            ? {}
+            : { structuredContent: decoded.structuredContent }),
+          ...(decoded.isError === undefined ? {} : { isError: decoded.isError }),
+          ...(decoded._meta === undefined ? {} : { _meta: decoded._meta }),
+        })),
+        Effect.mapError(
+          (cause) =>
+            new McpClientError.McpClientError({
+              reason: new McpClientError.ValidationError({
+                description: "Invalid MCP payload",
+                cause,
+              }),
+            }),
+        ),
+      );
+    };
+    const decodeCallDescriptor = (descriptor: unknown) =>
+      Schema.decodeUnknownEffect(McpSchema.Tool)(descriptor).pipe(
+        Effect.mapError(
+          (cause) =>
+            new McpClientError.McpClientError({
+              reason: new McpClientError.ValidationError({
+                description: "Invalid MCP tool descriptor",
+                cause,
+              }),
+            }),
+        ),
+      );
+    const callTool: ControlPlane["callTool"] = (
+      app,
+      path,
+      identity,
+      call,
+      observe,
+      extra,
+      source = { via: "agent" },
+    ) =>
+      Effect.flatMap(host, (running) => {
+        const watching = watcher(running, app, identity, observe, extra, source);
+        const exchange = Effect.scoped(
+          Effect.gen(function* () {
+            const transport = yield* McpClient.http({
+              url: `http://app.internal${path}`,
+              protocol: McpProtocol.v2026_07_28,
+              maxMessageBytes: memberListedBytes,
+            });
+            const descriptor = yield* decodeCallDescriptor({
+              name: call.name,
+              inputSchema: call.inputSchema,
+              ...(call.description === undefined ? {} : { description: call.description }),
+            });
+            const response = yield* transport.request(
+              {
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/call",
+                params: {
+                  name: call.name,
+                  arguments: call.arguments,
+                },
+              },
+              descriptor,
+            );
+            if ("error" in response)
+              return yield* new McpClientError.McpClientError({
+                reason: new McpClientError.ProtocolError({
+                  code: response.error.code,
+                  data: response.error.data,
+                  description: response.error.message,
+                }),
+              });
+            return yield* toolAnswerOf(response.result);
+          }),
+        ).pipe(Effect.provideService(HttpClient.HttpClient, hostHttpClient(watching.fetch)));
+        return closing(watching, running, app)(exchange);
       });
     const listFrom = (
       app: string,
@@ -831,21 +969,21 @@ export const makeControlPlane = (options: {
           undefined,
           { via },
         );
-      const afterListing = <A extends { readonly instructions: string | null }>(listed: A) =>
-        caller === undefined
-          ? Effect.succeed(listed)
-          : Effect.map(
-              mcp(
-                app,
-                mcpPath,
-                caller,
-                (client) => Effect.succeed(client.instructions ?? declared),
-                undefined,
-                undefined,
-                { via: "internal" },
-              ),
-              (instructions) => ({ ...listed, instructions }),
-            );
+      const instructionsKeptByListing = <A extends { readonly instructions: string | null }>(
+        listed: A,
+      ) =>
+        Effect.map(
+          mcp(
+            app,
+            mcpPath,
+            caller,
+            (client) => Effect.succeed(client.instructions ?? declared),
+            undefined,
+            undefined,
+            { via: "internal" },
+          ),
+          (instructions) => ({ ...listed, instructions }),
+        );
       return listing("internal").pipe(
         Effect.catchIf(
           (error) =>
@@ -854,7 +992,7 @@ export const makeControlPlane = (options: {
             error instanceof PlatformStopped,
           () => listing("resent:internal"),
         ),
-        Effect.flatMap(afterListing),
+        Effect.flatMap(instructionsKeptByListing),
         Effect.map((listed) => ({ ...listed, perMember: false })),
         Effect.catchIf(
           (error) => caller === undefined && callerRequired(error),
@@ -943,10 +1081,11 @@ export const makeControlPlane = (options: {
             app,
             ...droppedIconFields(dropped),
           });
+        const iconsByTool = new Map<string, ReadonlyArray<ListedIcon>>();
+        for (const entry of listed.listedIcons)
+          if (!iconsByTool.has(entry.tool)) iconsByTool.set(entry.tool, entry.icons);
         const tools = listed.tools.map((tool): McpTool => {
-          const icons = (
-            listed.listedIcons.find((entry) => entry.tool === tool.name)?.icons ?? []
-          ).flatMap((icon) => {
+          const icons = (iconsByTool.get(tool.name) ?? []).flatMap((icon) => {
             const found = kept.kept.get(icon.src);
             return found === undefined
               ? []
@@ -994,12 +1133,14 @@ export const makeControlPlane = (options: {
         },
         {
           catalog: { version: row.id, accounts: noAccounts },
-          items: tools.map((tool) => ({
-            ...tool,
-            name: ToolName.make(tool.name),
-            app: AppId.make(row.app),
-            version: row.id,
-          })),
+          items: tools
+            .filter((tool) => visibleToModel(tool.ui))
+            .map((tool) => ({
+              ...tool,
+              name: ToolName.make(tool.name),
+              app: AppId.make(row.app),
+              version: row.id,
+            })),
           routers: [],
         },
       ).pipe(
@@ -1011,7 +1152,7 @@ export const makeControlPlane = (options: {
       (deployment.needs_setup !== null ||
         deployment.unavailable !== null ||
         deployment.listed_at === null ||
-        now >= deployment.listed_at.getTime() + (deployment.tools_ttl_ms ?? 0));
+        now >= deployment.listed_at.getTime() + listingFreshForMs(deployment.tools_ttl_ms));
     const freshen = (app: string, known?: ActiveDeployment) =>
       Effect.gen(function* () {
         const deployment =
@@ -1127,8 +1268,6 @@ export const makeControlPlane = (options: {
         );
         return yield* Deferred.await(done);
       }).pipe(Effect.withSpan("apps-host.relist", { attributes: { "executor.app.id": app } }));
-    const activationWrites = yield* Ref.make(0);
-    const activationWritesFailingSince = yield* Ref.make<number | undefined>(undefined);
     const activate = (row: {
       readonly app: string;
       readonly owner: string;
@@ -1165,19 +1304,6 @@ export const makeControlPlane = (options: {
                   settings: [],
                 } as unknown as StartFailure)
               : null;
-        const write = yield* Ref.updateAndGet(activationWrites, (count) => count + 1);
-        if (options.failActivationWrite !== undefined && write >= options.failActivationWrite) {
-          const now = yield* Clock.currentTimeMillis;
-          const since = yield* Ref.modify(activationWritesFailingSince, (at) => [
-            at ?? now,
-            at ?? now,
-          ]);
-          if (
-            options.failActivationWriteForMs === undefined ||
-            now - since < options.failActivationWriteForMs
-          )
-            return yield* new StorageError();
-        }
         yield* recordActivation({
           id: row.id,
           app: row.app,
@@ -1363,7 +1489,7 @@ export const makeControlPlane = (options: {
             pageStage[page.failure.stage],
             `The page (ui/): ${page.failure.message}`,
           );
-        const build = BuildId.make(options.buildIdForTest ?? `bld_${crypto.randomUUID()}`);
+        const build = BuildId.make(`bld_${crypto.randomUUID()}`);
         const notBuilt =
           page?._tag === "Success" && page.success?.builtBy === "none" ? page.success : undefined;
         if (notBuilt !== undefined)
@@ -1392,10 +1518,53 @@ export const makeControlPlane = (options: {
           );
           publishedPage = page.success;
         }
+        const deployStep = (step: string) =>
+          Effect.logInfo(`[apps-host deploy] ${step}`, { app: app.id, build }).pipe(
+            Effect.annotateLogs("source", "app host"),
+          );
+        yield* deployStep("storing the build");
+        const { preview, warnings: builtWarnings, ...stored } = built.value;
         yield* running
-          .storeBuild(build, { ...built.value, url: yield* options.appUrl(app) })
+          .storeBuild(build, { ...stored, url: yield* options.appUrl(app) })
           .pipe(Effect.mapError(hostFailed));
-        const described = yield* running.describe(app.id, build).pipe(Effect.mapError(hostFailed));
+        const previewStored =
+          preview === undefined
+            ? undefined
+            : yield* running.storePreview(build, preview).pipe(
+                Effect.as(undefined),
+                Effect.catch((error) =>
+                  Effect.succeed(
+                    `The preview (preview.ts) was built but not kept, so the app's listing shows none: ${error.message}`,
+                  ),
+                ),
+              );
+        const buildWarnings = [
+          ...(builtWarnings ?? []),
+          ...(previewStored === undefined ? [] : [previewStored]),
+        ];
+        for (const warning of buildWarnings)
+          yield* Effect.logWarning("The app built with a warning", { app: app.id, warning });
+        yield* deployStep("build stored; asking the app host to describe it");
+        const described = yield* running.describe(app.id, build).pipe(
+          Effect.mapError(hostFailed),
+          Effect.timeoutOrElse({
+            duration: Duration.millis(appLoadLimit.ms),
+            orElse: () =>
+              Effect.gen(function* () {
+                yield* deployStep(
+                  `the load did not finish within ${Duration.format(Duration.millis(appLoadLimit.ms))}; restarting the app host`,
+                );
+                if (running.restartHost !== undefined) yield* running.restartHost;
+                return yield* failed(
+                  "declaration",
+                  `The app host did not finish loading this build within ${Duration.format(Duration.millis(appLoadLimit.ms))}, so nothing was deployed${running.restartHost === undefined ? "" : " and Executor restarted the app host"}. Deploy again; the server's log, under the source "app host", names the step it stopped at.`,
+                );
+              }),
+          }),
+        );
+        yield* deployStep(
+          described.ok ? "described" : `describe refused: ${described.error.message}`,
+        );
         if (!described.ok) return yield* failed("declaration", described.error.message);
         const startFailure = described.value.startFailure;
         if (startFailure !== null && startFailure.reason === "start-failed")
@@ -1425,7 +1594,8 @@ export const makeControlPlane = (options: {
             Effect.tapError(() => storage(markFailed(version)).pipe(Effect.ignore)),
             Effect.mapError(() => new StorageError()),
           );
-        const deployed = yield* running.deploy(app.id, build).pipe(
+        yield* deployStep("asking the app host to deploy it");
+        const deployed = yield* running.deploy(app.id, build, app.owner).pipe(
           Effect.timeoutOrElse({
             duration: DEPLOY_ANSWER_LIMIT,
             orElse: () =>
@@ -1447,7 +1617,7 @@ export const makeControlPlane = (options: {
                 nowRunning !== null &&
                 nowRunning.build === previous.build;
               if (nowRunning?.build === build || oldBuildAnswers) {
-                const again = yield* running.deploy(app.id, build).pipe(
+                const again = yield* running.deploy(app.id, build, app.owner).pipe(
                   Effect.timeoutOrElse({
                     duration: DEPLOY_ANSWER_LIMIT,
                     orElse: () =>
@@ -1477,8 +1647,6 @@ export const makeControlPlane = (options: {
           yield* storage(markFailed(version));
           return yield* failed("migrate", deployed.error.message);
         }
-        const recordPause = options.recordPauseForTestMs ?? 0;
-        if (recordPause > 0) yield* Effect.sleep(Duration.millis(recordPause));
         const activation = activate({
           app: app.id,
           owner: app.owner,
@@ -1600,6 +1768,7 @@ export const makeControlPlane = (options: {
           ...(notBuilt === undefined
             ? []
             : [{ code: "PageNotBuilt" as const, message: notBuilt.message }]),
+          ...buildWarnings.map((message) => ({ code: "PreviewNotBuilt" as const, message })),
           ...(page?._tag === "Success" &&
           page.success !== undefined &&
           page.success.builtBy !== "none"
@@ -1667,12 +1836,7 @@ export const makeControlPlane = (options: {
           },
         };
       }).pipe(Effect.withSpan("apps-host.deploy", { attributes: { "executor.app.id": app.id } }));
-    const listMember = (
-      deployment: ActiveDeployment,
-      caller: CallerIdentity,
-      member: string,
-      refresh = false,
-    ) =>
+    const listMember = (deployment: ActiveDeployment, caller: CallerIdentity, member: string) =>
       Effect.gen(function* () {
         if (deployment.mcp_path === null)
           return yield* new ListingFailed({ message: "The app has no MCP server to list." });
@@ -1718,12 +1882,14 @@ export const makeControlPlane = (options: {
           },
           {
             catalog: { version: VersionId.make(deployment.id), accounts: noAccounts },
-            items: tools.map((tool) => ({
-              ...tool,
-              name: ToolName.make(tool.name),
-              app: AppId.make(deployment.app),
-              version: VersionId.make(deployment.id),
-            })),
+            items: tools
+              .filter((tool) => visibleToModel(tool.ui))
+              .map((tool) => ({
+                ...tool,
+                name: ToolName.make(tool.name),
+                app: AppId.make(deployment.app),
+                version: VersionId.make(deployment.id),
+              })),
             routers: [],
           },
         ).pipe(
@@ -1732,14 +1898,6 @@ export const makeControlPlane = (options: {
         );
         if (!known) yield* indexList;
         const indexMs = (yield* Clock.currentTimeMillis) - indexStarted;
-        if (options.memberStorePauseForTest !== undefined)
-          yield* Effect.sleep(options.memberStorePauseForTest);
-        if (
-          refresh &&
-          options.memberRefreshPauseForTest !== undefined &&
-          (yield* Ref.getAndSet(refreshPausedForTest, true)) === false
-        )
-          yield* Effect.sleep(options.memberRefreshPauseForTest);
         const writeStarted = yield* Clock.currentTimeMillis;
         const written = yield* storage(
           writeMemberList({
@@ -1754,17 +1912,6 @@ export const makeControlPlane = (options: {
             bytes,
             listedAt,
             links,
-            ...(options.memberPointerPauseForTest === undefined
-              ? {}
-              : {
-                  betweenForTest: Effect.flatMap(
-                    Ref.getAndSet(pointerPausedForTest, true),
-                    (paused) =>
-                      paused || options.memberPointerPauseForTest === undefined
-                        ? Effect.void
-                        : Effect.sleep(options.memberPointerPauseForTest),
-                  ),
-                }),
           }),
         );
         if (known && written.newContents) {
@@ -1843,6 +1990,36 @@ export const makeControlPlane = (options: {
         );
         return yield* Deferred.await(done);
       });
+    const refreshInBackground = (
+      deployment: ActiveDeployment,
+      caller: CallerIdentity,
+      member: string,
+    ) =>
+      background(
+        Effect.gen(function* () {
+          if (!(yield* storage(claimMemberRefresh(deployment.id, member, memberRefreshMs)))) return;
+          yield* listMember(deployment, caller, member);
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("A member's tool list could not be refreshed", {
+              app: deployment.app,
+              error: String(error),
+            }),
+          ),
+        ),
+      );
+    const touchInBackground = (deployment: ActiveDeployment, member: string, digest: string) =>
+      background(
+        storage(touchMemberList(deployment.id, member, digest)).pipe(
+          Effect.asVoid,
+          Effect.catch((error) =>
+            Effect.logWarning("A member's tool list could not be marked as used", {
+              app: deployment.app,
+              error: String(error),
+            }),
+          ),
+        ),
+      );
     const memberList: ControlPlane["memberList"] = (deployment, caller) =>
       Effect.gen(function* () {
         const member = memberOf(caller);
@@ -1854,24 +2031,11 @@ export const makeControlPlane = (options: {
           stored.links === stampOf(links) &&
           stored.unavailable === null
         ) {
-          yield* storage(touchMemberList(deployment.id, member, stored.digest));
+          if (stored.touch_needed) yield* touchInBackground(deployment, member, stored.digest);
           const ttl = stored.ttl_ms ?? 0;
-          if (ttl <= 0 || now < stored.listed_at.getTime() + ttl) {
-            if (ttl <= 0)
-              yield* background(
-                Effect.gen(function* () {
-                  if (!(yield* storage(claimMemberRefresh(deployment.id, member, memberRefreshMs))))
-                    return;
-                  yield* listMember(deployment, caller, member, true);
-                }).pipe(
-                  Effect.catch((error) =>
-                    Effect.logWarning("A member's tool list could not be refreshed", {
-                      app: deployment.app,
-                      error: String(error),
-                    }),
-                  ),
-                ),
-              );
+          const current = now < stored.listed_at.getTime() + listingFreshForMs(stored.ttl_ms);
+          if (ttl <= 0 || current) {
+            if (!current) yield* refreshInBackground(deployment, caller, member);
             return {
               digest: stored.digest,
               listing: yield* memberListing(deployment.id, stored.digest),
@@ -1888,33 +2052,29 @@ export const makeControlPlane = (options: {
           attributes: { "executor.app.id": deployment.app },
         }),
       );
-    const memberTools: ControlPlane["memberTools"] = (deployment, caller) =>
+    const memberTool: ControlPlane["memberTool"] = (deployment, caller, name) =>
       Effect.gen(function* () {
         const member = memberOf(caller);
-        const row = yield* storage(readMemberList(deployment.id, member));
+        const row = yield* storage(readMemberTool(deployment.id, member, name));
         if (row === undefined) return undefined;
         const links = yield* storage(memberLinks(deployment.app, caller.user.id));
         if (row.links !== stampOf(links)) return undefined;
-        const ttl = row.ttl_ms ?? 0;
-        const window = ttl > 0 ? ttl : memberRefreshMs;
+        if (row.touch_needed) yield* touchInBackground(deployment, member, row.digest);
         if (
           row.unavailable === null &&
-          (yield* Clock.currentTimeMillis) <= row.listed_at.getTime() + window
+          (yield* Clock.currentTimeMillis) <=
+            row.listed_at.getTime() + listingFreshForMs(row.ttl_ms)
         )
-          return row.tools;
-        yield* background(
-          Effect.gen(function* () {
-            if (!(yield* storage(claimMemberRefresh(deployment.id, member, memberRefreshMs))))
-              return;
-            yield* listMember(deployment, caller, member, true);
-          }).pipe(Effect.ignore),
-        );
-        return row.tools.map((tool) => ({ ...tool, readOnly: false }));
+          return row.tool;
+        yield* refreshInBackground(deployment, caller, member);
+        return row.tool === undefined ? undefined : { ...row.tool, readOnly: false };
       });
     const scope = yield* Effect.scope;
+    const built = yield* Effect.context<never>();
     const background =
       options.background ??
-      ((work: Effect.Effect<void>) => Effect.asVoid(Effect.forkIn(work, scope)));
+      ((work: Effect.Effect<void>) =>
+        Effect.asVoid(Effect.forkIn(Effect.setContext(work, built), scope)));
     const sweep = (vendorSets: boolean) =>
       Effect.gen(function* () {
         const running = yield* host;
@@ -1958,9 +2118,9 @@ export const makeControlPlane = (options: {
       freshen,
       freshenLater: (app, known) => background(Effect.asVoid(freshen(app, known))),
       relist,
-      resendPauseForTestMs: options.resendPauseForTestMs,
       memberList,
-      memberTools,
+      memberTool,
+      callTool,
       approvals: {
         record: (row) => storage(recordApproval(row)),
         claim: (id) => storage(claimApproval(id)),
@@ -1972,13 +2132,20 @@ export const makeControlPlane = (options: {
         claim: (id) => storage(claimQuestion(id)),
       },
       prune,
-      active: (app) => lookup(readActive([app])).pipe(Effect.map((rows) => rows[0])),
+      active: (app) => storage(readActive([app])).pipe(Effect.map((rows) => rows[0])),
       activeAll: storage(readActive("all")),
-      activeFor: (apps) => (apps.length === 0 ? Effect.succeed([]) : lookup(readActive([...apps]))),
+      activeFor: (apps) =>
+        apps.length === 0 ? Effect.succeed([]) : storage(readActive([...apps])),
       activeIdsFor: (apps) =>
         apps !== "all" && apps.length === 0
           ? Effect.succeed([])
-          : lookup(readActiveIds(apps === "all" ? "all" : [...apps])),
+          : storage(readActiveIds(apps === "all" ? "all" : [...apps])),
+      tools: (deployment) => storage(readListedTools(deployment.id)),
+      tool: (deployment, name) => storage(readListedTool(deployment.id, name)),
+      pageTools: (apps) =>
+        apps !== "all" && apps.length === 0
+          ? Effect.succeed([])
+          : storage(readPageTools(apps === "all" ? "all" : [...apps])),
       deploy,
       remove: (app) =>
         Effect.gen(function* () {

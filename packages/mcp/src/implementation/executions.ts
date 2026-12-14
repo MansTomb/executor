@@ -2,6 +2,7 @@ import type { ExecutionRejected } from "../contracts/execute.ts";
 import type { CodeMode } from "@opencode-ai/codemode";
 import {
   ElicitationFailed,
+  RecordApprovalKind,
   toolCallSpan,
   ToolInputs,
   invocationAccounts,
@@ -33,6 +34,7 @@ import {
   CurrentMcpCall,
   type McpApprovalMode,
   CurrentMcpExecution,
+  ExpectedAppSlug,
   ToolCallRecorded,
   type McpBackend,
   type McpCallOrigin,
@@ -61,6 +63,7 @@ import {
   type ResumeUnavailableReason,
 } from "../contracts/execute.ts";
 import type { BrowserApprovalView, BrowserApprovalAcknowledgement } from "../contracts/browser.ts";
+import type { McpCallAudience } from "../contracts/mcp-apps.ts";
 import { programScheduler } from "./program-scheduler.ts";
 import { failureReference, reportFailure } from "./diagnostics.ts";
 import {
@@ -134,6 +137,7 @@ type Run = {
   readonly transport: PendingTransport;
   readonly approval: ApprovalMode;
   readonly origin: McpCallOrigin;
+  readonly audience: McpCallAudience;
   readonly scheduling: ReturnType<typeof programScheduler>;
   readonly caller: string;
   readonly scope: Scope.Closeable;
@@ -543,6 +547,18 @@ export const makeExecutions = (
                 ).pipe(Effect.orElseSucceed(() => false)),
             }
           : {}),
+        resolvesCallAccounts: (app) =>
+          exchange((backend) =>
+            backend.resolvesCallAccounts === undefined
+              ? Effect.succeed(false)
+              : backend.resolvesCallAccounts(app),
+          ).pipe(Effect.orElseSucceed(() => false)),
+        hintAppBySlug: (slug) =>
+          exchange((backend) =>
+            backend.hintAppBySlug === undefined
+              ? Effect.succeed(undefined)
+              : backend.hintAppBySlug(slug),
+          ).pipe(Effect.orElseSucceed(() => undefined)),
         findEventSubscription: (key) => exchange((backend) => backend.findEventSubscription(key)),
         subscribeEvent: (input) => exchange((backend) => backend.subscribeEvent(input)),
         unsubscribeEvent: (input) => exchange((backend) => backend.unsubscribeEvent(input)),
@@ -550,6 +566,8 @@ export const makeExecutions = (
           Effect.gen(function* () {
             const call = run.progress.callFibers.get(yield* Effect.fiberId);
             const recorded = yield* ToolCallRecorded;
+            const expectedSlug = yield* ExpectedAppSlug;
+            const recordApprovalKind = yield* RecordApprovalKind;
             return yield* exchange(
               (backend, operation) =>
                 backend
@@ -557,11 +575,14 @@ export const makeExecutions = (
                     elicitation: elicitation(run, operation, interactionTool(input)),
                   })
                   .pipe(
+                    Effect.provideService(ExpectedAppSlug, expectedSlug),
+                    Effect.provideService(RecordApprovalKind, recordApprovalKind),
                     Effect.provideService(ToolCallRecorded, recorded),
                     Effect.provideService(CurrentMcpCall, {
                       caller: run.caller,
                       approval: run.approval,
                       origin: run.origin,
+                      audience: run.audience,
                       stopping: () => stopping,
                       insist: (requestId) => {
                         run.insisted.add(requestId);
@@ -774,6 +795,7 @@ export const makeExecutions = (
         transport: PendingTransport,
         approval: ApprovalMode = "ask",
         origin: McpCallOrigin = "execute",
+        audience: McpCallAudience = "model",
       ): Effect.Effect<McpExecutionResult, ExecutionRejected> =>
         Effect.gen(function* () {
           const admitted = () => runs.size + closing.size < defaultMcpRuntimeLimits.maxExecutions;
@@ -786,6 +808,7 @@ export const makeExecutions = (
             transport,
             approval,
             origin,
+            audience,
             caller,
             scheduling: programScheduler(scheduler),
             scope: yield* Scope.make(),
@@ -956,6 +979,7 @@ export const makeExecutions = (
                       caller: run.caller,
                       approval: run.approval,
                       origin: run.origin,
+                      audience: run.audience,
                       stopping: () => stopping,
                       insist: (requestId) => {
                         run.insisted.add(requestId);

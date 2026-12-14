@@ -117,7 +117,6 @@ import {
   claimCredentials,
   credentialsDigest,
   credentialsOwner,
-  legacyCredentialsDigest,
   oauthClientIssuer,
   registeredClientKey,
   withdrawCredentials,
@@ -146,7 +145,6 @@ export type StoredClientSecret = typeof StoredClientSecret.Type;
 interface StoredClientRow {
   readonly id: OAuthClientId;
   readonly owner: OwnerId;
-  readonly provider: ProviderId | null;
   readonly issuer: string | null;
   readonly clientId: string;
   readonly source: OAuthClientSource;
@@ -170,9 +168,8 @@ interface SignInScope {
   readonly newFormat?: boolean | undefined;
 }
 
-const inScope = (row: Pick<StoredClientRow, "owner" | "issuer" | "provider">, scope: ClientScope) =>
-  row.owner === scope.owner &&
-  (row.issuer === null ? row.provider === scope.provider : row.issuer === scope.issuer);
+const inScope = (row: Pick<StoredClientRow, "owner" | "issuer">, scope: ClientScope) =>
+  row.owner === scope.owner && row.issuer === scope.issuer;
 
 const unusableHere = (
   found:
@@ -887,19 +884,12 @@ export const makeOAuth = (
       secret: client.client_secret,
     });
   const storedDigestOf = (
-    row: Pick<StoredClientRow, "owner" | "issuer" | "provider">,
+    row: Pick<StoredClientRow, "owner" | "issuer">,
     client: { readonly client_id: string; readonly client_secret?: string | undefined },
   ) =>
     row.issuer !== null
       ? digestOf({ owner: row.owner, issuer: row.issuer }, client)
-      : row.provider !== null
-        ? legacyCredentialsDigest(credentials, {
-            owner: row.owner,
-            provider: row.provider,
-            clientId: client.client_id,
-            secret: client.client_secret,
-          })
-        : Effect.fail(new StorageError());
+      : Effect.fail(new StorageError());
   const registrationCredentials = (client: OAuthRegistration) => ({
     client_id: client.client_id,
     ...(client.token_endpoint_auth_method === "none" || client.client_secret === undefined
@@ -919,18 +909,7 @@ export const makeOAuth = (
         );
         if (elsewhere !== undefined) return unusableHere(elsewhere);
       }
-      const legacy = yield* credentialsOwner(
-        db,
-        yield* legacyCredentialsDigest(credentials, {
-          owner: input.owner,
-          provider: input.provider,
-          clientId: details.client_id,
-          secret: details.client_secret,
-        }),
-      );
-      return legacy === undefined || legacy.kind === "withdrawn" || inScope(legacy.row, input)
-        ? legacy
-        : unusableHere(legacy);
+      return undefined;
     });
 
   const clientAuthorized = (row: unknown) =>
@@ -1103,7 +1082,6 @@ export const makeOAuth = (
       const holder = yield* claimCredentials(store, {
         digest,
         owner: row.owner,
-        provider: row.provider,
         client: row.id,
         createdAt: row.createdAt,
         reclaim: true,
@@ -1135,7 +1113,6 @@ export const makeOAuth = (
           {
             id,
             owner: input.owner,
-            provider: null,
             issuer: input.issuer,
             clientId: input.clientId,
             source: "manual",
@@ -1185,7 +1162,6 @@ export const makeOAuth = (
       const holder = yield* claimCredentials(db, {
         digest: yield* storedDigestOf(row, details),
         owner: row.owner,
-        provider: row.issuer === null ? row.provider : null,
         client: row.id,
         createdAt: new Date(yield* Clock.currentTimeMillis),
         reclaim: true,
@@ -1331,7 +1307,6 @@ export const makeOAuth = (
       const row: StoredClientRow = {
         id,
         owner: input.owner,
-        provider: null,
         issuer: resolved.issuer,
         clientId: client.client_id,
         source: "registered",
@@ -2044,7 +2019,7 @@ export const makeOAuth = (
       const raw = yield* decrypt(id, row.encrypted, JsonObject);
       const attempt = yield* decode(OAuthAttemptRecord, raw);
       yield* Effect.annotateCurrentSpan("oauth.provider.id", attempt.provider);
-      return { callback, id, attempt, legacySavedClient: Object.hasOwn(raw, "savedClient") };
+      return { callback, id, attempt };
     });
 
   const findOAuth = (input: typeof FindConnectionOAuth.Type) =>
@@ -2071,7 +2046,7 @@ export const makeOAuth = (
       const connectionState = yield* readConnection(db, input);
       if (connectionState.state.status === "completed") return connectionState.state.account;
       if (protocol === undefined) return yield* failed("oauth_unavailable");
-      const { callback, id, attempt, legacySavedClient } = yield* pendingAttempt(input.callbackUrl);
+      const { callback, id, attempt } = yield* pendingAttempt(input.callbackUrl);
       if (attempt.connection !== input.connection) return yield* failed("sign_in_replaced");
       const connection = yield* openConnection(db, input);
       if (connection.oauthAttempt !== id) return yield* failed("sign_in_replaced");
@@ -2100,7 +2075,7 @@ export const makeOAuth = (
         db.findFirst("oauthAttempts", { where: (b) => b("id", "=", id) }),
       );
       if (claimed?.status !== claim) return yield* failed("sign_in_used");
-      return yield* exchangeClaimed(protocol, input, callback, id, attempt, legacySavedClient).pipe(
+      return yield* exchangeClaimed(protocol, input, callback, id, attempt).pipe(
         Effect.tapError((error) =>
           Schema.is(OAuthCompletionFailed)(error) ||
           Schema.is(AccountConnectionRefused)(error) ||
@@ -2124,7 +2099,6 @@ export const makeOAuth = (
     callback: URL,
     id: OAuthAttemptId,
     attempt: typeof OAuthAttemptRecord.Type,
-    legacySavedClient: boolean,
   ) =>
     Effect.gen(function* () {
       if (attempt.reconnect) yield* reconnectTarget(db, attempt);
@@ -2140,7 +2114,6 @@ export const makeOAuth = (
           reason: "invalid_client",
           cause: { stage: "exchange" },
         });
-      if (legacySavedClient) return yield* failed("client_unavailable");
       const storedRef = isFirstPartyAttempt(attempt) ? undefined : attempt.storedClient;
       const scope: ClientScope | undefined = isFirstPartyAttempt(attempt)
         ? undefined
@@ -2299,7 +2272,6 @@ export const makeOAuth = (
                 row: {
                   id,
                   owner: attempt.owner,
-                  provider: null,
                   issuer: scope.issuer,
                   clientId: client.client_id,
                   source: "manual" as const,

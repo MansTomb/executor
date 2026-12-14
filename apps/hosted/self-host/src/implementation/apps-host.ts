@@ -3,15 +3,14 @@ import {
   appHostHandlers,
   appRecordsHandlers,
   appsHostBackend,
+  appsHostNativeApps,
   appsHostDashboard,
   appsHostForwarder,
-  appsHostPassThrough,
   appsHostUiIcon,
   appsHostUiPages,
   appsHostMembers,
   appsHostPages,
   makeDoorbell,
-  losingUnlinkRingsForTest,
   makeNewFormatAccounts,
   withAppsHost,
   type AppsHost,
@@ -25,10 +24,12 @@ import {
   withAccountConnectToken,
   viewAsExecutor,
 } from "@executor-js/apps-host/portable";
+import { migrateAppsHost } from "@executor-js/apps-host/storage-migrations";
 import {
   AppId,
   CurrentActor,
   OwnerId,
+  eventRelayUrl,
   requestRejections,
   type App,
   type Executor,
@@ -50,17 +51,12 @@ import {
   hostedRecordsReaders,
 } from "@executor-js/hosted-server/apps-host";
 import { HostedRecordsApi } from "@executor-js/apps-host/contracts/records-api";
-import { MemberListLimitsJson } from "@executor-js/apps-host/contracts/limits";
 import { CurrentOrganization } from "@executor-js/hosted-server/organization";
 import { AppHostApi } from "@executor-js/apps-host/contracts/app-host-api";
 import { HttpApiBuilder, type HttpApi, type HttpApiGroup } from "effect/http-api";
 import { GroupDatabase } from "@executor-js/hosted-server/groups";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import {
-  authSettings,
-  hostedMcpPassThrough,
-  type McpBackendExtender,
-} from "@executor-js/hosted-server";
+import { authSettings, type McpBackendExtender } from "@executor-js/hosted-server";
 import {
   hostedAppsHostAccountRules,
   hostedAppsHostPagesAccess,
@@ -77,7 +73,6 @@ const organizationOf = (owner: string) =>
 export interface SelfHostAppsPlatform {
   readonly start: (control: HostStart) => Effect.Effect<AppsHost, unknown, Scope.Scope>;
   readonly pages: AppsHostPages;
-  readonly skipFormatClaimRefusalForTest?: boolean | undefined;
 }
 
 type SelfHostAccounts = (executor: Executor) => NonNullable<AppsHostOptions["accounts"]>;
@@ -101,50 +96,8 @@ export const withSelfHostAppsHost =
           const slug = yield* Schema.decodeUnknownEffect(OrganizationSlug)(rows[0]?.slug);
           return yield* addresses.origin(app, slug);
         }).pipe(Effect.orElseSucceed(() => addresses.dashboardOrigin));
-      const deploysPerHour =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.Int("EXECUTOR_TEST_APPS_HOST_DEPLOYS_PER_HOUR").pipe(Config.option),
-            )
-          : undefined;
-      const storeGraceMs =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.Int("EXECUTOR_TEST_APPS_HOST_STORE_GRACE_MS").pipe(Config.option),
-            )
-          : undefined;
-      const memberListLimits =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.schema(
-                MemberListLimitsJson,
-                "EXECUTOR_TEST_APPS_HOST_MEMBER_LIST_LIMITS",
-              ).pipe(Config.option),
-            )
-          : undefined;
-      const memberRefreshPauseForTest =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.Duration("EXECUTOR_TEST_APPS_HOST_MEMBER_REFRESH_PAUSE").pipe(
-                Config.option,
-              ),
-            )
-          : undefined;
-      const memberRefreshEveryMs =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.Int("EXECUTOR_TEST_APPS_HOST_MEMBER_REFRESH_MS").pipe(Config.option),
-            )
-          : undefined;
-      const memberPointerPauseForTest =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e"
-          ? Option.getOrUndefined(
-              yield* Config.Duration("EXECUTOR_TEST_APPS_HOST_MEMBER_POINTER_PAUSE").pipe(
-                Config.option,
-              ),
-            )
-          : undefined;
       return yield* withAppsHost({
+        migrate: migrateAppsHost,
         markdown: markdownRefusals,
         start: platform.start,
         sql,
@@ -156,15 +109,6 @@ export const withSelfHostAppsHost =
         }),
         accounts: accounts(executor),
         pages: { ...platform.pages, sourceBlob },
-        skipFormatClaimRefusalForTest: platform.skipFormatClaimRefusalForTest,
-        ...(storeGraceMs === undefined ? {} : { storeGraceMs }),
-        ...(deploysPerHour === undefined
-          ? {}
-          : { deployLimits: { perOrganizationPerHour: deploysPerHour } }),
-        memberListLimits,
-        memberPointerPauseForTest,
-        memberRefreshPauseForTest,
-        memberRefreshEveryMs,
       })(executor);
     });
 
@@ -176,39 +120,7 @@ export const selfHostAppsHost =
       const origin = (yield* authSettings).url;
       const addresses = appAddresses(origin, yield* appUiBaseUrl(origin));
       const rules = hostedAppsHostAccountRules(sql);
-      const e2e =
-        (yield* Config.String("EXECUTOR_ENVIRONMENT").pipe(Config.withDefault(""))) === "e2e";
-      const dropUnlinkRings = e2e
-        ? Option.getOrUndefined(
-            yield* Config.Int("EXECUTOR_TEST_APPS_HOST_DROP_UNLINK_RINGS").pipe(Config.option),
-          )
-        : undefined;
-      const doorbell =
-        dropUnlinkRings === undefined
-          ? makeDoorbell()
-          : losingUnlinkRingsForTest(makeDoorbell(), sql, dropUnlinkRings);
-      const failDepartures = e2e
-        ? Option.getOrElse(
-            yield* Config.Int("EXECUTOR_TEST_APPS_HOST_FAIL_MEMBER_DEPARTURES").pipe(Config.option),
-            () => 0,
-          )
-        : 0;
-      const departedCredentialMs = e2e
-        ? Option.getOrUndefined(
-            yield* Config.Int("EXECUTOR_TEST_APPS_HOST_DEPARTED_CREDENTIAL_MS").pipe(Config.option),
-          )
-        : undefined;
-      const overdueMs = e2e
-        ? Option.getOrUndefined(
-            yield* Config.Int("EXECUTOR_TEST_APPS_HOST_OVERDUE_MS").pipe(Config.option),
-          )
-        : undefined;
-      const recheckAfterMs = e2e
-        ? Option.getOrUndefined(
-            yield* Config.Int("EXECUTOR_TEST_APPS_HOST_RECHECK_AFTER_MS").pipe(Config.option),
-          )
-        : undefined;
-      let departuresFailed = 0;
+      const doorbell = makeDoorbell();
       const links = yield* makeNewFormatAccounts({
         sql,
         doorbell,
@@ -245,11 +157,6 @@ export const selfHostAppsHost =
         members: rules.members,
         mayUse: rules.mayUse,
         departedLinks: rules.departedLinks,
-        ...(overdueMs === undefined ? {} : { overdue: { everyMs: overdueMs, afterMs: overdueMs } }),
-        ...(departedCredentialMs === undefined
-          ? {}
-          : { departedCredentialForTestMs: departedCredentialMs }),
-        ...(recheckAfterMs === undefined ? {} : { recheckAfterForTestMs: recheckAfterMs }),
         connectionToken: (connection, token) =>
           accountConnectValid(globalThis.crypto, returnKey, connection, token),
         links,
@@ -258,10 +165,6 @@ export const selfHostAppsHost =
         newFormatAccounts: links,
         memberDeparted: (executor: Executor) => (organization: string, member: string) =>
           Effect.suspend(() => {
-            if (departuresFailed < failDepartures) {
-              departuresFailed += 1;
-              return Effect.fail(new Error("A test failure of ending a departed member's links"));
-            }
             const members = appsHostMembers(executor);
             return members === undefined
               ? Effect.void
@@ -285,24 +188,30 @@ class CallerUnknown extends Schema.TaggedError<CallerUnknown>()("CallerUnknown",
 type HostedCaller = Effect.Success<Parameters<McpBackendExtender>[1]["caller"]>;
 
 const withAccount = (sql: SqlClient.SqlClient, caller: HostedCaller) =>
-  Effect.gen(function* () {
-    const rows = yield* sql<{
-      readonly name: string | null;
-      readonly email: string | null;
-    }>`select name, email from "user" where id = ${caller.user.id}`.pipe(
-      Effect.mapError(() => new CallerUnknown()),
-    );
-    const account = rows[0];
-    return {
-      user: {
-        id: caller.user.id,
-        ...(account?.name == null ? {} : { name: account.name }),
-        ...(account?.email == null ? {} : { email: account.email }),
-      },
-      organization: caller.organization,
-      role: caller.role,
-    };
-  });
+  caller.user.name !== undefined && caller.user.email !== undefined
+    ? Effect.succeed({
+        user: { id: caller.user.id, name: caller.user.name, email: caller.user.email },
+        organization: caller.organization,
+        role: caller.role,
+      })
+    : Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly name: string | null;
+          readonly email: string | null;
+        }>`select name, email from "user" where id = ${caller.user.id}`.pipe(
+          Effect.mapError(() => new CallerUnknown()),
+        );
+        const account = rows[0];
+        return {
+          user: {
+            id: caller.user.id,
+            ...(account?.name == null ? {} : { name: account.name }),
+            ...(account?.email == null ? {} : { email: account.email }),
+          },
+          organization: caller.organization,
+          role: caller.role,
+        };
+      });
 
 const newFormatMethods = [
   "listApps",
@@ -317,19 +226,27 @@ const newFormatMethods = [
   "resumeInvocation",
   "resumeLostQuestion",
   "authorizeElicitation",
+  "subscribeEvent",
+  "unsubscribeEvent",
 ] as const;
 
 type Method = (...args: ReadonlyArray<unknown>) => Effect.Effect<unknown, unknown>;
 
 export const selfHostMcpExtension =
-  (sql: SqlClient.SqlClient): McpBackendExtender =>
+  (sql: SqlClient.SqlClient, origin: string): McpBackendExtender =>
   (backend, request) => {
     let built: Record<string, Method | undefined> | undefined;
     const gateway = Effect.suspend(() =>
       built !== undefined
         ? Effect.succeed(built)
-        : Effect.map(request.executor, (executor) => {
-            built = appsHostBackend(executor, backend, {
+        : Effect.gen(function* () {
+            const executor = yield* request.executor;
+            // external: one backend per request, so the caller's name and email are
+            // read once rather than on each app operation.
+            const caller = yield* Effect.cached(
+              Effect.flatMap(request.caller, (caller) => withAccount(sql, caller)),
+            );
+            const extended = appsHostBackend(executor, backend, {
               restrict: (backend) => backend,
               admit: (app) => request.admit(AppId.make(app)),
               unversioned: (app) => request.unversioned(AppId.make(app)),
@@ -338,9 +255,11 @@ export const selfHostMcpExtension =
               recordResume: request.recordResume,
               pins: (app) => request.pins(AppId.make(app)),
               listing: "backend",
-              caller: Effect.flatMap(request.caller, (caller) => withAccount(sql, caller)),
+              eventRelayUrl: (subscription) => eventRelayUrl(origin, subscription),
+              caller,
             }) as unknown as Record<string, Method | undefined>;
-            return built;
+            built = extended;
+            return extended;
           }),
     );
     const through =
@@ -372,6 +291,7 @@ export const selfHostMcpExtension =
           Effect.map((picks) => picks === true),
           Effect.orElseSucceed(() => false),
         ),
+      nativeApps: appsHostNativeApps(gateway),
     } as unknown as typeof backend;
   };
 
@@ -405,45 +325,7 @@ type HostedAppsHostGroups =
     ? HttpApiGroup.ToService<Id, Groups>
     : never;
 
-const passThroughOf = (executor: Executor) => {
-  const pass = appsHostPassThrough(executor);
-  return hostedMcpPassThrough(({ app, access, request, allows, admit, events }) =>
-    Effect.gen(function* () {
-      const sql = yield* Effect.flatten(GroupDatabase);
-      const caller = yield* withAccount(sql, {
-        user: { id: access.userId },
-        organization: { id: access.access.organization },
-        role: access.access.role,
-      });
-      return yield* pass({
-        owner: access.access.owner,
-        slug: app,
-        request,
-        caller,
-        allows,
-        admit,
-        events,
-      });
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logError("The MCP pass-through could not name its caller", { cause }).pipe(
-          Effect.as(
-            new Response(
-              JSON.stringify({
-                error: "AppHostUnavailable",
-                message: "The app host could not take this request. Try again shortly.",
-              }),
-              { status: 503, headers: { "content-type": "application/json" } },
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-};
-
 export const selfHostAppAddress = {
-  passThrough: passThroughOf,
   view: (executor: Executor) => viewAsExecutor(dashboardOf(executor).view(executor)),
   ui: (executor: Executor): HostedAppsHostUi => ({
     pages: (todays) => appsHostUiPages(executor, todays),

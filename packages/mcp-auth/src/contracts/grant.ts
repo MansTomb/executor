@@ -1,6 +1,8 @@
 import { AppPermission } from "@executor-js/authorization";
 export { AppPermission } from "@executor-js/authorization";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
+import { ToolMode, defaultToolMode, toolModeParameter } from "@executor-js/mcp/tool-mode";
+export { ToolMode, defaultToolMode, toolModeParameter } from "@executor-js/mcp/tool-mode";
 
 export const GrantId = Schema.NonEmptyString.pipe(Schema.brand("McpGrantId"));
 export type GrantId = typeof GrantId.Type;
@@ -23,18 +25,27 @@ export const McpApp = Schema.String.check(
   Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u),
 );
 export type McpApp = typeof McpApp.Type;
+const RetiredAppServer = McpApp;
 export const McpAddress = Schema.Struct({
   mode: ApprovalMode,
   connection: Schema.optionalKey(ConnectionId),
-  app: Schema.optionalKey(McpApp),
 });
 export type McpAddress = typeof McpAddress.Type;
 export const GrantTarget = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("mcp"), ...McpAddress.fields }),
+  Schema.Struct({
+    kind: Schema.Literal("mcp"),
+    ...McpAddress.fields,
+    app: Schema.optionalKey(RetiredAppServer),
+    toolMode: Schema.optionalKey(ToolMode),
+  }),
   Schema.Struct({ kind: Schema.Literal("api") }),
   Schema.Struct({ kind: Schema.Literal("desktop") }),
 ]);
 export type GrantTarget = typeof GrantTarget.Type;
+export type RequestedTarget =
+  | ({ readonly kind: "mcp" } & McpAddress)
+  | { readonly kind: "api" }
+  | { readonly kind: "desktop" };
 export const grantScope = (kind: GrantTarget["kind"]) =>
   kind === "mcp" ? "mcp" : kind === "api" ? "executor" : "desktop";
 export const desktopResource = (resourceOrigin: string) => `${resourceOrigin}/api/desktop`;
@@ -49,6 +60,7 @@ export type GrantAccessChoice = typeof GrantAccessChoice.Type;
 export const GrantSettings = Schema.Struct({
   access: Schema.optionalKey(GrantAccessChoice),
   mode: Schema.optionalKey(ApprovalMode),
+  toolMode: Schema.optionalKey(ToolMode),
 });
 export type GrantSettings = typeof GrantSettings.Type;
 export const grantSettingsHeader = "x-executor-grant-settings";
@@ -70,6 +82,7 @@ export const McpWhoami = Schema.Struct({
   ),
   access: WhoamiAccess,
   mode: ApprovalMode,
+  toolMode: ToolMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed(defaultToolMode))),
 });
 export type McpWhoami = typeof McpWhoami.Type;
 export const mcpWhoamiPath = "/mcp/whoami";
@@ -80,23 +93,57 @@ export class OAuthResourceProvisioningFailed extends Schema.TaggedError<OAuthRes
 ) {}
 
 export const recordedTarget = (
-  record: { readonly mode?: ApprovalMode | null; readonly connection?: ConnectionId | null },
+  record: {
+    readonly mode?: ApprovalMode | null;
+    readonly connection?: ConnectionId | null;
+    readonly toolMode?: ToolMode | null;
+  },
   consented: GrantTarget,
 ): GrantTarget | undefined => {
   const connection = record.connection ?? undefined;
   const mode = record.mode ?? undefined;
+  const toolMode = record.toolMode ?? undefined;
   if (consented.kind === "mcp" && consented.app !== undefined)
-    return connection === undefined ? consented : undefined;
+    return connection === undefined && toolMode === undefined ? consented : undefined;
   if (consented.kind !== "mcp")
-    return mode === undefined && connection === undefined ? consented : undefined;
-  if (mode === undefined) return connection === consented.connection ? consented : undefined;
-  return connection === undefined ? { kind: "mcp", mode } : { kind: "mcp", mode, connection };
+    return mode === undefined && connection === undefined && toolMode === undefined
+      ? consented
+      : undefined;
+  const tools = toolMode === undefined ? {} : { toolMode };
+  if (mode === undefined)
+    return connection === consented.connection ? { ...consented, ...tools } : undefined;
+  return connection === undefined
+    ? { kind: "mcp", mode, ...tools }
+    : { kind: "mcp", mode, connection, ...tools };
 };
+
+export const withConnectionToolMode = (
+  target: GrantTarget,
+  connection: ToolMode | null | undefined,
+): GrantTarget =>
+  target.kind === "mcp" &&
+  target.toolMode === undefined &&
+  target.connection !== undefined &&
+  connection != null
+    ? { ...target, toolMode: connection }
+    : target;
+export const grantToolMode = (target: GrantTarget): ToolMode =>
+  target.kind === "mcp" ? (target.toolMode ?? defaultToolMode) : defaultToolMode;
+export const chosenToolMode = (
+  chosen: ToolMode | undefined,
+  connection: { readonly toolMode?: ToolMode | null | undefined } | undefined,
+): ToolMode | undefined =>
+  chosen === undefined ||
+  (connection !== undefined && chosen === (connection.toolMode ?? defaultToolMode))
+    ? undefined
+    : chosen;
 
 export const requestedMcpAddress = (url: URL): McpAddress | undefined => {
   const modes = url.searchParams.getAll("elicitation_mode");
   const connections = url.searchParams.getAll("connection");
-  if (modes.length > 1 || connections.length > 1) return undefined;
+  const toolModes = url.searchParams.getAll(toolModeParameter);
+  if (modes.length > 1 || connections.length > 1 || toolModes.length > 1) return undefined;
+  if (toolModes.length === 1 && !Schema.is(ToolMode)(toolModes[0])) return undefined;
   const mode = modes.length === 0 ? "model" : modes[0];
   if (!Schema.is(ApprovalMode)(mode)) return undefined;
   if (connections.length === 0) return { mode };
@@ -105,6 +152,12 @@ export const requestedMcpAddress = (url: URL): McpAddress | undefined => {
 };
 export const namedApprovalMode = (url: URL): ApprovalMode | undefined =>
   url.searchParams.has("elicitation_mode") ? requestedMcpAddress(url)?.mode : undefined;
+export const namedToolMode = (url: URL): ToolMode | undefined => {
+  const named = url.searchParams.get(toolModeParameter);
+  return named !== null && requestedMcpAddress(url) !== undefined && Schema.is(ToolMode)(named)
+    ? named
+    : undefined;
+};
 const mcpQuery = (address: McpAddress) => {
   const query = new URLSearchParams();
   if (address.connection !== undefined) query.set("connection", address.connection);
@@ -112,23 +165,9 @@ const mcpQuery = (address: McpAddress) => {
   const encoded = query.toString();
   return encoded === "" ? "" : `?${encoded}`;
 };
-export const appMcpPathname = (app: McpApp) => `/mcp/apps/${app}`;
-export const appMcpPath = (
-  pathname: string,
-): { readonly app: McpApp; readonly organization?: string } | undefined => {
-  const match = /^(?:\/org\/([^/]+))?\/mcp\/apps\/([^/]+)$/u.exec(pathname);
-  if (match === null) return undefined;
-  const app = match[2];
-  if (!Schema.is(McpApp)(app)) return undefined;
-  const organization = match[1];
-  return organization === undefined ? { app } : { app, organization };
-};
-export const appMcpAddress = (app: McpApp): McpAddress => ({ mode: "model", app });
 /** Canonical OAuth audience for each MCP address. Query parameters are valid RFC 8707 resource URIs. */
 export const mcpResource = (resourceOrigin: string, address: McpAddress) =>
-  address.app === undefined
-    ? `${resourceOrigin}/mcp${mcpQuery(address)}`
-    : `${resourceOrigin}${appMcpPathname(address.app)}`;
+  `${resourceOrigin}/mcp${mcpQuery(address)}`;
 
 export type OriginList = readonly [string, ...string[]];
 export interface ResourceOrigins {
@@ -142,11 +181,6 @@ export const singleResourceOrigin = (origin: string): ResourceOrigins => ({
 });
 export const requestResourceOrigin = (origins: OriginList, host: string | undefined) =>
   origins.find((origin) => new URL(origin).host === host) ?? origins[0];
-export const appMcpOAuthResources = (mcpOrigins: OriginList, app: McpApp) =>
-  mcpOrigins.map((origin) => ({
-    identifier: mcpResource(origin, appMcpAddress(app)),
-    allowedScopes: ["mcp", "offline_access"],
-  }));
 export const mcpOAuthResources = (mcpOrigins: OriginList, connection?: ConnectionId) =>
   mcpOrigins.flatMap((origin) =>
     ApprovalMode.literals.map((mode) => ({
@@ -167,7 +201,7 @@ export const defaultResource = (mcpOrigin: string, scope: string | undefined) =>
 export const grantTarget = (
   origins: ResourceOrigins,
   resources: readonly string[],
-): GrantTarget | undefined => {
+): RequestedTarget | undefined => {
   if (resources.length !== 1) return undefined;
   const resource = resources[0];
   if (resource === undefined) return undefined;
@@ -179,15 +213,25 @@ export const grantTarget = (
   const legacy = legacyMcpTarget(origins, resource);
   if (legacy !== undefined) return { kind: "mcp", mode: legacy.mode };
   if (!origins.mcp.includes(url.origin)) return undefined;
-  const passThrough = appMcpPath(url.pathname);
-  if (passThrough !== undefined && passThrough.organization === undefined) {
-    const address = appMcpAddress(passThrough.app);
-    return mcpResource(url.origin, address) === resource ? { kind: "mcp", ...address } : undefined;
-  }
   if (url.pathname !== "/mcp") return undefined;
   const address = requestedMcpAddress(url);
   return address !== undefined && mcpResource(url.origin, address) === resource
     ? { kind: "mcp", ...address }
+    : undefined;
+};
+const retiredAppServerPath = /^\/mcp\/apps\/([^/]+)$/u;
+export const consentedTarget = (
+  origins: ResourceOrigins,
+  resources: readonly string[],
+): GrantTarget | undefined => {
+  const requested = grantTarget(origins, resources);
+  if (requested !== undefined || resources.length !== 1) return requested;
+  const resource = resources[0] ?? "";
+  const url = URL.parse(resource);
+  if (url === null || !origins.mcp.includes(url.origin)) return undefined;
+  const app = retiredAppServerPath.exec(url.pathname)?.[1];
+  return app !== undefined && Schema.is(McpApp)(app) && resource === `${url.origin}/mcp/apps/${app}`
+    ? { kind: "mcp", mode: "model", app }
     : undefined;
 };
 export interface LegacyMcpPath {
@@ -248,8 +292,6 @@ export const legacyMcpTarget = (
 };
 
 export const mcpResourceMetadataUrl = (resourceOrigin: string, address: McpAddress) => {
-  if (address.app !== undefined)
-    return `${resourceOrigin}/.well-known/oauth-protected-resource${appMcpPathname(address.app)}`;
   const query = new URLSearchParams();
   if (address.connection !== undefined) query.set("connection", address.connection);
   query.set("elicitation_mode", address.mode);

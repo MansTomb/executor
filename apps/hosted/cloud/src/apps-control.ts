@@ -1,3 +1,5 @@
+import { NamedOrganizationsList, namedOwners } from "@executor-js/sdk/core";
+import { namedOrganizationsLive } from "./infrastructure/named-organizations.ts";
 import {
   appsHostDashboard,
   appsHostForwarder,
@@ -28,7 +30,6 @@ import { cloudAddressStatus } from "./infrastructure/app-domain-status-apps.ts";
 import {
   cloudAccountsPerExecution,
   cloudSettingsKey,
-  recheckAfterForTest,
 } from "./infrastructure/cloud-apps-accounts.ts";
 import { CloudExecutorAccounts } from "./infrastructure/cloud-executor-accounts.ts";
 import { withCloudAppsHost, type CloudAppsHostBindings } from "./infrastructure/cloud-apps-host.ts";
@@ -45,6 +46,7 @@ import {
   cloudTelemetry,
   telemetryBindings,
 } from "./infrastructure/telemetry.ts";
+import { appsPlatformEnabled } from "./infrastructure/apps-platform-setting.ts";
 import { workerBuild } from "./infrastructure/worker-build.ts";
 
 const Bindings = Schema.declare(
@@ -57,25 +59,38 @@ const Bindings = Schema.declare(
     "AUTH" in value,
 );
 
-const withAccount = <Caller extends { readonly user: { readonly id: string } }>(
+const withAccount = <
+  Caller extends {
+    readonly user: {
+      readonly id: string;
+      readonly name?: string | undefined;
+      readonly email?: string | undefined;
+    };
+  },
+>(
   sql: Effect.Success<Effect.Success<typeof GroupDatabase>>,
   caller: Caller,
 ) =>
-  Effect.gen(function* () {
-    const rows = yield* sql<{
-      readonly name: string | null;
-      readonly email: string | null;
-    }>`select name, email from "user" where id = ${caller.user.id}`;
-    const account = rows[0];
-    return {
-      ...caller,
-      user: {
-        id: caller.user.id,
-        ...(account?.name == null ? {} : { name: account.name }),
-        ...(account?.email == null ? {} : { email: account.email }),
-      },
-    };
-  });
+  caller.user.name !== undefined && caller.user.email !== undefined
+    ? Effect.succeed({
+        ...caller,
+        user: { id: caller.user.id, name: caller.user.name, email: caller.user.email },
+      })
+    : Effect.gen(function* () {
+        const rows = yield* sql<{
+          readonly name: string | null;
+          readonly email: string | null;
+        }>`select name, email from "user" where id = ${caller.user.id}`;
+        const account = rows[0];
+        return {
+          ...caller,
+          user: {
+            id: caller.user.id,
+            ...(account?.name == null ? {} : { name: account.name }),
+            ...(account?.email == null ? {} : { email: account.email }),
+          },
+        };
+      });
 
 const Admitted = Schema.Union([
   Schema.Struct({ admitted: Schema.Literal(true) }),
@@ -107,12 +122,14 @@ export default AppsControl.make(
     if (globalThis.__ALCHEMY_RUNTIME__) return { main: import.meta.url };
     return {
       main: import.meta.url,
-      build: workerBuild("apps-control"),
+      build: workerBuild("apps-control", {
+        appsPlatform: yield* appsPlatformEnabled.pipe(Effect.orDie),
+      }),
       ...(yield* cloudObservability),
       workersDev: false,
       env: {
         ...(yield* appsControlBindings),
-        ...(yield* telemetryBindings),
+        ...(yield* telemetryBindings("AppsControl")),
       },
       compatibility: {
         date: "2026-09-08",
@@ -129,7 +146,7 @@ export default AppsControl.make(
       ? cloudAccountsPerExecution({
           dashboardOrigin: addresses.dashboardOrigin,
           settingsKey: yield* cloudSettingsKey(environment.APPS_SETTINGS_KEY),
-          recheckAfterForTestMs: recheckAfterForTest(environment.RECHECK_AFTER_FOR_TEST_MS),
+          owners: namedOwners(yield* NamedOrganizationsList),
         })
       : undefined;
     const product = yield* cloudServingProduct(yield* appDataSupervisors).pipe(
@@ -157,6 +174,12 @@ export default AppsControl.make(
         sql,
         addresses,
         addressStatusOf(sql),
+        () =>
+          Effect.die(
+            new Error(
+              "No app source in AppsControl, which serves apps and never builds their pages",
+            ),
+          ),
         made.options(executor),
         undefined,
         cloudPublicRateLimit(yield* rateLimits, admitPublicWrite(yield* bindings)),
@@ -246,5 +269,7 @@ export default AppsControl.make(
         servedRequest,
       ),
     };
-  }).pipe(Effect.provide(Layer.mergeAll(cloudAuthDatabase, cloudTelemetry))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(cloudAuthDatabase, cloudTelemetry, namedOrganizationsLive)),
+  ),
 );

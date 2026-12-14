@@ -17,8 +17,8 @@ const edits = [
     `import { newFormatDeclared } from "@executor-js/apps-host/portable";\nimport { urlPolicyConfig, type HostEgress } from "@executor-js/utils/url-policy";\n`,
   ],
   [
-    `          allowInsecureCallbacks: egress.policy.allowLoopbackHttp,\n        },\n      }).pipe(\n        Effect.map(refusingNewFormat),\n        Effect.provide([SecureRandom.layerWebCrypto, Digest.layerWebCrypto]),\n      );\n`,
-    `          allowInsecureCallbacks: egress.policy.allowLoopbackHttp,\n          newFormatDeclared: newFormatDeclared(Context.get(services, SqlClient.SqlClient)),\n        },\n      }).pipe(Effect.provide([SecureRandom.layerWebCrypto, Digest.layerWebCrypto]));\n`,
+    `          allowInsecureCallbacks: egress.policy.allowLoopbackHttp,\n          ...(eventOwners === undefined ? {} : { owners: eventOwners }),\n        },\n      }).pipe(\n        Effect.map(refusingNewFormat),\n        Effect.provide([SecureRandom.layerWebCrypto, Digest.layerWebCrypto]),\n      );\n`,
+    `          allowInsecureCallbacks: egress.policy.allowLoopbackHttp,\n          ...(eventOwners === undefined ? {} : { owners: eventOwners }),\n          newFormatDeclared: newFormatDeclared(Context.get(services, SqlClient.SqlClient)),\n        },\n      }).pipe(Effect.provide([SecureRandom.layerWebCrypto, Digest.layerWebCrypto]));\n`,
   ],
   [
     `      let closing = false;
@@ -84,8 +84,8 @@ const edits = [
     `import { isolateDeclarations } from "./isolate-memory.ts";\nimport { CloudExecutorAccounts } from "./cloud-executor-accounts.ts";\n`,
   ],
   [
-    `  const secrets = yield* cloudSecrets.pipe(Effect.orDie);\n`,
-    `  const secrets = yield* cloudSecrets.pipe(Effect.orDie);\n  const newFormatAccountsFor = yield* CloudExecutorAccounts;\n`,
+    `  const encryptionKey = yield* cloudEncryptionKey.pipe(Effect.orDie);\n`,
+    `  const encryptionKey = yield* cloudEncryptionKey.pipe(Effect.orDie);\n  const newFormatAccountsFor = yield* CloudExecutorAccounts;\n`,
   ],
   [
     `        hooks: lifecycle.hooks,\n`,
@@ -122,60 +122,41 @@ const mainEdits = [
     `      Layer.provide(frameworkDocumentation(authoring)),\n      Layer.provide(\n        newFormatFrameworkDocumentation(\n          Effect.flatMap(authoring, (files) => {\n            const file = files.find((item) => item.path === "new-format-framework-reference.json");\n            return file === undefined\n              ? Effect.die(\n                  new Error("The new-format framework reference is missing from Authoring"),\n                )\n              : Effect.succeed(file.content);\n          }),\n        ),\n      ),\n`,
   ],
   [
-    `import { cloudAuth } from "./infrastructure/auth.ts";\n`,
-    `import { cloudAuth } from "./infrastructure/auth-apps.ts";\n`,
-  ],
-  [
     `      "repository-recovery": repositoryRecovery,\n`,
     `      "repository-recovery": withOverdueAccountEvents(repositoryRecovery, executor),\n`,
   ],
   [
     `import { servedRequest } from "./infrastructure/served-request.ts";\n`,
-    `import { servedRequest } from "./infrastructure/served-request.ts";\nimport { appsHostAccountsRpc } from "./infrastructure/cloud-apps-capabilities.ts";\nimport { withMemberDeparture } from "./infrastructure/cloud-member-departure.ts";\nimport { withOverdueAccountEvents } from "./infrastructure/cloud-account-events-sweep.ts";\nimport { appsHostDashboardView, withAppsHostDashboardView } from "./implementation/api-apps.ts";\nimport { appsMcpPassThroughRoutes } from "./infrastructure/mcp-pass-through-routes.ts";\nimport { cloudAppsHostUi } from "./infrastructure/app-ui-apps-host.ts";\n`,
+    `import { servedRequest } from "./infrastructure/served-request.ts";\nimport { appsHostAccountsRpc } from "./infrastructure/cloud-apps-capabilities.ts";\nimport { withMemberDeparture } from "./infrastructure/cloud-member-departure.ts";\nimport { withOverdueAccountEvents } from "./infrastructure/cloud-account-events-sweep.ts";\nimport { appsHostDashboardView, withAppsHostDashboardView } from "./implementation/api-apps.ts";\nimport { cloudAppsHostUi } from "./infrastructure/app-ui-apps-host.ts";\n`,
   ],
   [`      appDomains.status,\n`, `      appDomains.status,\n      cloudAppsHostUi,\n`],
   [
-    `      HttpRouter.add("*", "/org/:organization/mcp", mcp.http),\n`,
-    `      HttpRouter.add("*", "/org/:organization/mcp", mcp.http),\n      appsMcpPassThroughRoutes(executor),\n`,
+    `    return {\n      ...mcpBrowserGrantRpc(auth.mcpBrowserGrant),\n`,
+    `    return {\n      ...appsHostAccountsRpc(executor, memoMap),\n      ...mcpBrowserGrantRpc(auth.mcpBrowserGrant),\n`,
   ],
   [
-    `    return {\n      fetch: handle.pipe(\n`,
-    `    return {\n      ...appsHostAccountsRpc(executor, memoMap),\n      fetch: handle.pipe(\n`,
-  ],
-  [
-    `          ? HttpRouter.add("GET", route, appUi.signIn(dashboard(null))).pipe(\n`,
-    `          ? HttpRouter.add(\n              "GET",\n              route,\n              withAppsHostDashboardView(appUi.signIn(dashboard(null))),\n            ).pipe(\n`,
+    `          ? HttpRouter.add(\n              "GET",\n              route,\n              forwardWhenNamed(appAuthDecision)(appUi.signIn(dashboard(null))),\n            ).pipe(\n`,
+    `          ? HttpRouter.add(\n              "GET",\n              route,\n              withAppsHostDashboardView(\n                forwardWhenNamed(appAuthDecision)(appUi.signIn(dashboard(null))),\n              ),\n            ).pipe(\n`,
   ],
   [
     `      Layer.provide(appUi.dashboard),\n`,
     `      Layer.provide(appUi.dashboard.pipe(Layer.provide(appsHostDashboardView))),\n`,
   ],
   [
-    `      HttpRouter.add("*", "/api/auth/*", dispatchAfterWrites(auth.handler)),\n`,
-    `      HttpRouter.add(\n        "*",\n        "/api/auth/*",\n        dispatchAfterWrites(withMemberDeparture(auth.handler, executor, memoMap)),\n      ),\n`,
+    `      HttpRouter.add(\n        "*",\n        "/api/auth/*",\n        dispatchAfterWrites(forwardWhenNamed(authForward)(auth.handler)),\n      ),\n`,
+    `      HttpRouter.add(\n        "*",\n        "/api/auth/*",\n        dispatchAfterWrites(\n          forwardWhenNamed(authForward)(withMemberDeparture(auth.handler, executor, memoMap)),\n        ),\n      ),\n`,
   ],
   [
-    `      HttpRouter.route("POST", dashboardBatchPath, apiRequest),\n`,
-    `      HttpRouter.route("POST", dashboardBatchPath, apiRequest),\n      HttpRouter.route("*", "/dashboard/api/apps-host/*", dispatchAfterWrites(apiRequest)),\n      ...Object.values(HostedRecordsApi.groups).flatMap((group) =>\n        Object.values(group.endpoints).map((endpoint) =>\n          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),\n        ),\n      ),\n      ...Object.values(HostedAppsHostApi.groups).flatMap((group) =>\n        Object.values(group.endpoints).map((endpoint) =>\n          HttpRouter.route(endpoint.method, endpoint.path, dispatchAfterWrites(apiRequest)),\n        ),\n      ),\n`,
+    `  appAuthDecision,\n  appsHostDashboardDecision,\n  authDecision,\n  callbackResolveDecision,\n  forwardWhenNamed,\n  notFoundHere,\n  oauthCallbackResolvePath,\n  organizationPathDecision,\n`,
+    `  appAuthDecision,\n  authDecision,\n  callbackResolveDecision,\n  forwardWhenNamed,\n  oauthCallbackResolvePath,\n`,
+  ],
+  [
+    `      HttpRouter.route("POST", dashboardBatchPath, apiRequest),\n      HttpRouter.route(\n        "*",\n        "/dashboard/api/apps-host/*",\n        forwardWhenNamed((named) =>\n          appsHostDashboardDecision(withSql)(named).pipe(Effect.provide(auth.identity)),\n        )(notFoundHere),\n      ),\n      HttpRouter.route(\n        "*",\n        "/api/organizations/:organization/:first/*",\n        forwardWhenNamed((named) =>\n          organizationPathDecision(withSql)(named).pipe(\n            Effect.provide(auth.identity),\n            Effect.provide(auth.apiIdentity),\n          ),\n        )(notFoundHere),\n      ),\n`,
+    `      HttpRouter.route("POST", dashboardBatchPath, apiRequest),\n      HttpRouter.route("*", "/dashboard/api/apps-host/*", apiRequest),\n      ...Object.values(HostedRecordsApi.groups).flatMap((group) =>\n        Object.values(group.endpoints).map((endpoint) =>\n          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),\n        ),\n      ),\n      ...Object.values(HostedAppsHostApi.groups).flatMap((group) =>\n        Object.values(group.endpoints).map((endpoint) =>\n          HttpRouter.route(endpoint.method, endpoint.path, apiRequest),\n        ),\n      ),\n`,
   ],
   [
     `import { ExecutorCloudApi, executorCloudApiDocument } from "./contracts/api.ts";\n`,
     `import { ExecutorCloudApi, executorCloudApiDocument } from "./contracts/api.ts";\nimport { HostedRecordsApi } from "@executor-js/apps-host/contracts/records-api";\nimport { HostedAppsHostApi } from "@executor-js/hosted-server/apps-host";\n`,
-  ],
-] as const;
-
-const authEdits = [
-  [
-    `import { resolveLegacyResource } from "../implementation/v1-legacy-mcp.ts";\n`,
-    `import { resolveLegacyResource } from "../implementation/v1-legacy-mcp.ts";\nimport { appServedByAppHost } from "../implementation/app-oauth-resource.ts";\nimport { appGrant, bindAppGrant } from "@executor-js/apps-host/mcp-grants";\nimport { appGrantPlugin } from "@executor-js/mcp-auth/app-grants";\n`,
-  ],
-  [
-    `          runCallback(withSql(resolveLegacyResource(settings.resourceOrigins, input))),\n`,
-    `          runCallback(withSql(resolveLegacyResource(settings.resourceOrigins, input))),\n        appResource: (app, caller) => runCallback(withSql(appServedByAppHost(app, caller))),\n`,
-  ],
-  [
-    `          observation.plugin,\n`,
-    `          observation.plugin,\n          appGrantPlugin({\n            resourceOrigins: settings.resourceOrigins,\n            bindAppGrant: (input) =>\n              runCallback(\n                withSql(\n                  bindAppGrant({\n                    grant: input.grant,\n                    slug: input.app,\n                    owner: \`organization:\${input.organization}\`,\n                  }),\n                ),\n              ),\n            appGrant: (grant) => runCallback(withSql(appGrant(grant))),\n          }),\n`,
   ],
 ] as const;
 
@@ -318,8 +299,7 @@ const gitEdits = [
               !built ||
               !formatOf(
                 today.manifest ??
-                  (yield* tokens.blobs(id, [manifest.object], "bytes", sourceLimits.bytes))[0]
-                    ?.bytes,
+                  (yield* read([manifest.object], "bytes", sourceLimits.bytes))[0]?.bytes,
               )
             ? today
             : yield* gather(true);
@@ -368,7 +348,6 @@ const gitEdits = [
 ] as const;
 
 const derived = [
-  ["infrastructure/auth.ts", "infrastructure/auth-apps.ts", authEdits],
   ["infrastructure/executor.ts", "infrastructure/executor-apps.ts", edits],
   ["main.ts", "main-apps.ts", mainEdits],
   ["contracts/api.ts", "contracts/api-apps.ts", contractEdits],

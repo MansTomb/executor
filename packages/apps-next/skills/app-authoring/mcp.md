@@ -261,7 +261,8 @@ export const accounts = Accounts.declare({
 
 - **`source`:** `{ url }`, or `{ document }` with the parsed document.
   - The document is compiled when the app is deployed and kept in the app's key-value store. A call reads only its own operation.
-  - A `{ url }` document is used for `freshFor` (5 minutes). For `staleFor` (1 day) after that, the stored copy is still used while it reloads.
+  - A `{ url }` document is used for `freshFor` (5 minutes). For `staleFor` (1 day) after that, a listing answers the stored copy at once and reloads the document in the background; a failed reload is tried again after 30 seconds, doubling up to an hour.
+  - Each tool's input and output schema is listed with the definitions it reaches, up to 256 KB each. A larger output schema is left out, and a larger input schema names its definitions instead of including them; a call still checks its input against the whole schema.
   - A `{ url }` document is fetched following up to three redirects within its own origin, and must finish within 60 seconds. A relative server in it resolves against the address the document came from.
   - A document is refused past 40 MB, past 10,000 operations, when it nests deeper than 256 levels, when its YAML aliases expand it past 100 MB, or when its references expand past 2,000,000 objects or 256 levels. An answer nested deeper than 256 levels fails that call.
   - For a document that needs an account to fetch, fetch it in your own code and pass `{ document }`.
@@ -364,7 +365,16 @@ export const app = Layer.mergeAll(Linear).pipe(
   app otherwise.
   - Within five minutes a listing reads the kept catalog.
   - After that it introspects again. If that fails, a catalog under a day old still lists.
+    Listings that arrive while an introspection runs wait for that one, for the same member
+    (or the app); one of them going away does not fail the others.
+  - Members whose endpoint answers the same schema keep one copy of it.
   - A call never introspects: it reads its own field from the kept catalog.
+  - Executor's own listing gets each tool's summary, and asks for its input schema when it
+    needs it; other MCP clients list whole tools.
+  - Each tool's input schema holds the input types its arguments reach. Past 512 KiB for one
+    tool, or 8 MiB for them all (largest first), a tool's input object arguments are named by
+    their GraphQL type instead of described, and the app's log says which tools. Every field
+    stays listed and callable.
   - The kept catalog belongs to the account that listed it. After a member links another
     account in the slot, calls go out with the new account at once, and the listed operations
     catch up at their next listing. A call the new account's schema lacks is refused by the
@@ -545,8 +555,7 @@ export const app = Layer.mergeAll(Mcp);
   `events/unsubscribe` for the app and delivers by webhook; the app never sees a
   subscription or a subscriber's address. An MCP connection subscribes through
   Executor's endpoint, by the event's name `<slug>.<event>` or with
-  `executor.app_event`, or through the app's pass-through `/mcp/apps/<slug>`;
-  the subscription belongs to the connection's grant. A subscribe at the app's
+  `executor.app_event`; the subscription belongs to the connection's grant. A subscribe at the app's
   own address carries no grant and is refused, naming Executor's endpoint.
 - **Who receives an event:** `member` names the member an event is for, by
   the user id an account or session gives (`account.userId`, the caller's
@@ -783,10 +792,10 @@ export const ItemsSkill = McpServer.skill({
 ## MCP Apps: a tool's `_meta` and the app's resources
 
 Through Executor's agents (`call`, `execute`), a tool's result arrives, but its
-`_meta` and the app's resources do not. An MCP client that should show an MCP
-App (a tool's `_meta.ui` and its `ui://` resources) connects to
-`<Executor's address>/mcp/apps/<app slug>` instead, which passes the app's own
-MCP server through to callers in the app's audience.
+`_meta` and the app's resources do not. Executor's `/mcp` also lists each tool
+that has a `_meta.ui` page natively as `<app slug>.<tool>`, serves its `ui://`
+page, and runs a call of it as a `call` of that tool, with the same audience,
+grant and approval rules.
 
 To make a tool an MCP App:
 
@@ -799,15 +808,26 @@ To make a tool an MCP App:
   `ui/notifications/tool-result`.
 - **Render from `structuredContent`:** a Toolkit handler can't set the call
   result's own `_meta`, so put what the page needs in the tool's result.
-- **Executor's own `/mcp` drops a tool's `_meta`,** so an MCP App works only
-  through `/mcp/apps/<app slug>`.
+- **Only tools with a page are listed natively.** Every other tool stays behind
+  `search` and `call`.
+- **A tool only the page calls** declares `visibility: ["app"]` beside its
+  `resourceUri`. `/mcp` lists it natively with that visibility, so the MCP Apps
+  host keeps it from the model and lets the page call it; `search`, `describe`
+  and `call` leave it out.
+- **The page calls back by `<app slug>.<tool>`,** the name `/mcp` lists. `/mcp`
+  serves every app on one connection and a page's `tools/call` does not say
+  which app's page sent it, so a bare tool name is not resolved to an app. A
+  page that must not know its slug reads the name of the tool that opened it
+  from `hostContext.toolInfo.tool.name` in the host's `ui/initialize` answer
+  and keeps everything before the tool's own name; the specification lets a
+  host leave `toolInfo` out.
 
 <!-- sample: samples/mcp-app.ts#mcp-app -->
 
 ```ts
 // An MCP App: a tool whose `_meta.ui` names a `ui://` page, and that page served as a resource.
-// A client that supports MCP Apps (through `/mcp/apps/<app slug>`) shows the page with the
-// tool's result; others get the result alone.
+// A client that supports MCP Apps (at Executor's `/mcp`) shows the page with the tool's result;
+// others get the result alone.
 const listUri = "ui://items/list.html";
 const mcpAppMimeType = "text/html;profile=mcp-app";
 
