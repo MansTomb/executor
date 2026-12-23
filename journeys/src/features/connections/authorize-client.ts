@@ -70,7 +70,7 @@ export const feature: Feature = {
       id: "use-a-connection",
       outcome: "works",
       observed:
-        "Choosing One of your connections limits the client to what that connection allows.",
+        "Choosing One of your connections limits the client to what that connection allows. If your local server changes address, you can sign in with the updated URL for the same connection.",
       proof: "The client finds only the tools the connection grants.",
     },
     {
@@ -84,7 +84,7 @@ export const feature: Feature = {
       id: "choose-organization",
       outcome: "works",
       observed:
-        "On a hosted server, the client is connected to the organization chosen on the page.",
+        "On a hosted server, the client connects to the chosen organization even when the browser hides the referring page.",
       proof: "The client's tools are that organization's apps.",
       surfaces: ["cloud-web", "self-host-web"],
     },
@@ -98,7 +98,7 @@ export const feature: Feature = {
       id: "failed-request",
       outcome: "fails",
       observed:
-        "A request that cannot be loaded or completed says so and to start again from your MCP client.",
+        "A failed request explains how to retry. Hosted sign-in distinguishes browser verification failures from loss of organization access.",
       proof: "No connection is added.",
     },
   ],

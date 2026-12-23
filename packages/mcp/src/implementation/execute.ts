@@ -32,6 +32,7 @@ import {
   type ToolSearchScope,
   type ToolSearchTarget,
 } from "@executor-js/sdk/core";
+import { PagingStalled, pageProgress } from "@executor-js/utils/paging";
 import { Clock, Deferred, Duration, Effect, Option, Schema, Semaphore } from "effect";
 import { compactResult } from "./compact-results.ts";
 import {
@@ -44,6 +45,7 @@ import {
   type FailureSite,
 } from "./diagnostics.ts";
 import { nearest } from "./suggestions.ts";
+import { truncateWholeCharacters as cut } from "./truncate.ts";
 import { withOperationSpan } from "./telemetry.ts";
 import type { McpAppAccounts } from "../contracts/targets.ts";
 import {
@@ -138,14 +140,44 @@ function documentedAllOf(schema: Tool.JsonSchema): Tool.JsonSchema {
 }
 const documented = (schema: Tool.JsonSchema) => documentedNullable(documentedAllOf(schema));
 
-function renderableSchema(input: Tool.JsonSchema): Tool.JsonSchema {
+const jsonMediaType = /^[\w.!#$&^-]+\/(?:[\w.!#$&^-]+\+)?json\s*(?:;|$)/i;
+
+type RenderTypeScript = (schema: Tool.JsonSchema) => string | undefined;
+
+function jsonTextDocumented(
+  schema: Tool.JsonSchema,
+  renderType: RenderTypeScript,
+): Tool.JsonSchema | undefined {
+  if (
+    typeof schema !== "object" ||
+    !("contentMediaType" in schema) ||
+    ("contentEncoding" in schema && schema.contentEncoding !== "identity") ||
+    typeof schema.contentMediaType !== "string" ||
+    !jsonMediaType.test(schema.contentMediaType)
+  )
+    return undefined;
+  const content =
+    "contentSchema" in schema && Schema.is(JsonObject)(schema.contentSchema)
+      ? renderType(renderableSchema(schema.contentSchema, renderType))
+      : "unknown";
+  if (content === undefined) return undefined;
+  const shape = content === "unknown" ? "" : ` of ${content}`;
+  const note = `JSON text${shape}. Pass JSON.stringify(value).`;
+  return {
+    ...schema,
+    description: schema.description === undefined ? note : `${schema.description}\n${note}`,
+  };
+}
+
+function renderableSchema(input: Tool.JsonSchema, renderType: RenderTypeScript): Tool.JsonSchema {
+  const renderable = (schema: Tool.JsonSchema) => renderableSchema(schema, renderType);
   return documented({
-    ...input,
+    ...(jsonTextDocumented(input, renderType) ?? input),
     ...(input.type === "object" && input.additionalProperties !== false
       ? {
           additionalProperties:
             typeof input.additionalProperties === "object"
-              ? renderableSchema(input.additionalProperties)
+              ? renderable(input.additionalProperties)
               : {},
         }
       : {}),
@@ -153,32 +185,36 @@ function renderableSchema(input: Tool.JsonSchema): Tool.JsonSchema {
       ? {}
       : {
           properties: Object.fromEntries(
-            Object.entries(input.properties).map(([name, schema]) => [
-              name,
-              renderableSchema(schema),
-            ]),
+            Object.entries(input.properties).map(([name, schema]) => [name, renderable(schema)]),
           ),
         }),
-    ...(input.items === undefined ? {} : { items: renderableSchema(input.items) }),
-    ...(input.anyOf === undefined ? {} : { anyOf: input.anyOf.map(renderableSchema) }),
-    ...(input.oneOf === undefined ? {} : { oneOf: input.oneOf.map(renderableSchema) }),
-    ...(input.allOf === undefined ? {} : { allOf: input.allOf.map(renderableSchema) }),
+    ...(input.items === undefined ? {} : { items: renderable(input.items) }),
+    ...(input.anyOf === undefined ? {} : { anyOf: input.anyOf.map(renderable) }),
+    ...(input.oneOf === undefined ? {} : { oneOf: input.oneOf.map(renderable) }),
+    ...(input.allOf === undefined ? {} : { allOf: input.allOf.map(renderable) }),
     ...(input.$defs === undefined
       ? {}
       : {
           $defs: Object.fromEntries(
-            Object.entries(input.$defs).map(([name, schema]) => [name, renderedDefinition(schema)]),
+            Object.entries(input.$defs).map(([name, schema]) => [
+              name,
+              renderedDefinition(schema, renderType),
+            ]),
           ),
         }),
   });
 }
 const renderedDefinitions = new WeakMap<Tool.JsonSchema, Tool.JsonSchema>();
-const renderedDefinition = (schema: Tool.JsonSchema) => {
-  if (typeof schema !== "object" || schema === null) return renderableSchema(schema);
+const renderedDefinition = (schema: Tool.JsonSchema, renderType: RenderTypeScript) => {
+  if (typeof schema !== "object" || schema === null) return renderableSchema(schema, renderType);
   const known = renderedDefinitions.get(schema);
   if (known !== undefined) return known;
-  const rendered = renderableSchema(schema);
-  renderedDefinitions.set(schema, rendered);
+  let usesDocument = false;
+  const rendered = renderableSchema(schema, (content) => {
+    usesDocument = true;
+    return renderType(content);
+  });
+  if (!usesDocument) renderedDefinitions.set(schema, rendered);
   return rendered;
 };
 
@@ -237,7 +273,9 @@ function listTools<E extends Error>(
       items.filter((tool) => (tool as AppTool & AppOnly).appOnly !== true);
     let page = yield* list();
     const tools: AppTool[] = forModel(page.items);
+    const progress = pageProgress("the app's tools");
     while (page.next !== undefined) {
+      yield* progress(page.next);
       page = yield* list(page.next);
       tools.push(...forModel(page.items));
     }
@@ -245,6 +283,24 @@ function listTools<E extends Error>(
   });
 }
 
+const renderableToolSchema = (schema: Tool.JsonSchema) => {
+  let unrendered = false;
+  const rendered = renderableSchema(schema, (content) => {
+    const signature = renderedSignature(
+      {
+        ...content,
+        $defs: { ...schema.definitions, ...schema.$defs, ...content.definitions, ...content.$defs },
+      },
+      undefined,
+    );
+    const type = signature === undefined ? undefined : inputTypeOf(signature);
+    if (type === undefined) unrendered = true;
+    return type;
+  });
+  return unrendered
+    ? Effect.die("CodeMode rendered no input type for a JSON content schema")
+    : Effect.succeed(rendered);
+};
 const renderedSchemas = new WeakMap<
   AppTool,
   { readonly input: Tool.JsonSchema; readonly output: Tool.JsonSchema | undefined }
@@ -255,8 +311,11 @@ const renderSchemas = (tool: AppTool) =>
     if (known !== undefined) return known;
     const input = yield* Schema.decodeUnknownEffect(JsonObject)(tool.inputSchema);
     const rendered = {
-      input: renderableSchema(input),
-      output: tool.outputSchema === undefined ? undefined : renderableSchema(tool.outputSchema),
+      input: yield* renderableToolSchema(input),
+      output:
+        tool.outputSchema === undefined
+          ? undefined
+          : yield* renderableToolSchema(tool.outputSchema),
     };
     renderedSchemas.set(tool, rendered);
     return rendered;
@@ -268,6 +327,7 @@ type Place = {
   readonly path: string;
   readonly app: string;
   readonly accounts?: string;
+  readonly root?: ToolRouter | undefined;
 };
 type Target = Place & {
   readonly listed: AppAccounts;
@@ -466,7 +526,7 @@ const describer = (backend: McpBackend<Error>): Describe => {
     }).pipe(withOperationSpan("mcp.discovery.schemas"));
 };
 
-const signatureOf = (
+const renderedSignature = (
   input: Tool.JsonSchema,
   output: Tool.JsonSchema | typeof Schema.Json | undefined,
 ) => {
@@ -475,9 +535,16 @@ const signatureOf = (
       t: Tool.make({ description: "", input, output, execute: () => Effect.die("render only") }),
     },
   }).catalog();
-  return described === undefined
+  return described?.signature.slice("tools.t".length);
+};
+const signatureOf = (
+  input: Tool.JsonSchema,
+  output: Tool.JsonSchema | typeof Schema.Json | undefined,
+) => {
+  const rendered = renderedSignature(input, output);
+  return rendered === undefined
     ? Effect.die("CodeMode described no signature for a one-tool catalog")
-    : Effect.succeed(described.signature.slice("tools.t".length));
+    : Effect.succeed(rendered);
 };
 
 const singleLine = (pretty: string) => {
@@ -580,39 +647,45 @@ const signature = (schemas: RenderedSchemas) =>
     return computed;
   });
 
-const cut = (text: string, characters: number) =>
-  text.length <= characters ? text : `${text.slice(0, characters - 1)}…`;
-const summary = (tool: ToolSummary) =>
+const summary = (description: string, fallback = "") =>
   cut(
-    tool.description
+    description
       .split("\n")
       .map((line) => line.trim())
-      .find((line) => line !== "") ??
-      tool.title ??
-      "",
+      .find((line) => line !== "") ?? fallback,
     defaultSearchLimits.descriptionChars,
   );
+const toolSummary = (tool: ToolSummary) => summary(tool.description, tool.title);
+const routerMetadata = (router: ToolRouter | undefined) => {
+  const description = summary(router?.description ?? "");
+  return {
+    ...(router?.title === undefined ? {} : { router: router.title }),
+    ...(description === "" ? {} : { description }),
+  };
+};
 
-const targetNamespace = (target: Place): SearchNamespace => ({
-  path: CodeMode.toolExpression(target.path),
-  app: target.app,
-  ...(target.accounts === undefined ? {} : { accounts: target.accounts }),
-});
 const namespacesOf = (
   target: Place,
   router: ToolRouter | undefined,
-): ReadonlyArray<SearchNamespace> => [
-  targetNamespace(target),
-  ...(router?.title === undefined
-    ? []
-    : [
-        {
-          path: CodeMode.toolExpression(`${target.path}.${toolPath(router.path)}`),
-          app: target.app,
-          router: router.title,
-        },
-      ]),
-];
+): ReadonlyArray<SearchNamespace> => {
+  const app = {
+    path: CodeMode.toolExpression(target.path),
+    app: target.app,
+    ...(target.accounts === undefined ? {} : { accounts: target.accounts }),
+    ...routerMetadata(target.root),
+  };
+  if (router === undefined || router.path === "") return [app];
+  const metadata = routerMetadata(router);
+  if (metadata.router === undefined && metadata.description === undefined) return [app];
+  return [
+    app,
+    {
+      path: CodeMode.toolExpression(`${target.path}.${toolPath(router.path)}`),
+      app: target.app,
+      ...metadata,
+    },
+  ];
+};
 const routerOf = (entry: Entry) =>
   entry.tool.router === undefined ? undefined : entry.target.routers.get(entry.tool.router);
 const encoder = new TextEncoder();
@@ -756,12 +829,25 @@ const searchPage = <E extends Error>(
       offset,
       limit: input.limit ?? defaultSearchLimits.defaultItems,
     });
+    const used = jsonBytes({ items: [], namespaces: [], remaining: 0, next: { ...input, offset } });
+    const mayFitPage: Array<(typeof ranked.items)[number]> = [];
+    let leastBytes = used;
+    for (const candidate of ranked.items) {
+      leastBytes +=
+        jsonBytes({
+          path: CodeMode.toolExpression(candidate.first.path),
+          description: toolSummary(candidate.found.tool),
+          input: "",
+        }) + 1;
+      if (mayFitPage.length > 0 && leastBytes > searchPageBytes(limits)) break;
+      mayFitPage.push(candidate);
+    }
     const details = yield* describe(
-      ranked.items.map(({ found, first }) => selectedRow(first.target, found.tool)),
+      mayFitPage.map(({ found, first }) => selectedRow(first.target, found.tool)),
     );
     yield* renderInputTypesTogether(details.map((detail) => detail.schemas));
     const page = yield* fill(
-      ranked.items.map((ranked, index) => ({ ...ranked, detail: details[index] })),
+      mayFitPage.map((ranked, index) => ({ ...ranked, detail: details[index] })),
       searchPageBytes(limits),
       jsonBytes({ items: [], namespaces: [], remaining: 0, next: { ...input, offset } }),
       (
@@ -776,7 +862,7 @@ const searchPage = <E extends Error>(
           const type = yield* inputType(detail.schemas);
           const item = {
             path: CodeMode.toolExpression(first.path),
-            description: summary(found.tool),
+            description: toolSummary(found.tool),
             input: cut(type, defaultSearchLimits.inputChars),
             ...(type.length > defaultSearchLimits.inputChars
               ? { inputTruncated: true as const }
@@ -792,6 +878,8 @@ const searchPage = <E extends Error>(
         jsonBytes(item) + 1 + added.reduce((sum, space) => sum + jsonBytes(space) + 1, 0),
     );
     const remaining = ranked.remaining + ranked.items.length - page.length;
+    if (remaining > 0 && page.length === 0)
+      return yield* new PagingStalled({ listing: "search results" });
     return {
       items: page.map(({ item }) => item),
       namespaces: page.flatMap(({ added }) => added),
@@ -837,6 +925,8 @@ const globalSearchPage = <E extends Error>(
       (item) => jsonBytes(item) + 1,
     );
     const remaining = ranked.remaining + ranked.items.length - items.length;
+    if (remaining > 0 && items.length === 0)
+      return yield* new PagingStalled({ listing: "search results" });
     return { items, remaining, next: remaining > 0 ? { offset: offset + items.length } : null };
   });
 
@@ -1419,6 +1509,7 @@ function catalog(
         }
         const described: Target = {
           ...placeOf(app, linked),
+          root: catalog.routers.find((router) => router.path === ""),
           routers: new Map(catalog.routers.map((router) => [router.path, router])),
           version: catalog.version,
           linked,
@@ -1508,6 +1599,7 @@ function catalog(
             });
           found.push({
             ...placeOf(app, linked),
+            root: searchable.routers.find((router) => router.path === ""),
             listing: searchable.listing,
             listed: searchable.accounts,
             version: searchable.version,

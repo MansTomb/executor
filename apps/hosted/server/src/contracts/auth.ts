@@ -7,8 +7,9 @@ import type {
   OrganizationMemberId,
   OrganizationReference,
 } from "./organization.ts";
-import { CurrentActor } from "@executor-js/sdk/core";
+import { CurrentActor } from "@executor-js/sdk/contracts";
 import { Context, Effect, Schema } from "effect";
+import type { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
 import type { OrganizationId, OrganizationRole, OrganizationForbidden } from "./organization.ts";
 
@@ -130,7 +131,11 @@ export class SessionAuthentication extends Context.Service<
     readonly oauthRedirectUri?: string | undefined;
     readonly current: (
       headers: Headers,
-    ) => Effect.Effect<Principal | null, AuthenticationUnavailable>;
+    ) => Effect.Effect<
+      Principal | null,
+      AuthenticationUnavailable,
+      HttpServerRequest.HttpServerRequest
+    >;
     readonly organization: (
       reference: OrganizationReference,
     ) => Effect.Effect<

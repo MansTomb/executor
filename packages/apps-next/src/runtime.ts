@@ -25,7 +25,8 @@
  * stand-in services that record what the app registers (scheduled jobs,
  * workflows) and refuse any I/O.
  */
-import { forget } from "./internal/secrets.ts";
+import { installRedirectGuard } from "./internal/redirect-guard.ts";
+import { forget, heldSecrets } from "./internal/secrets.ts";
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import {
   Cause,
@@ -108,6 +109,7 @@ import {
   type TelemetryBatch,
 } from "./contract.ts";
 import * as Files from "./internal/files.ts";
+import * as Process from "./internal/process.ts";
 import { Host, HostInvocation } from "./internal/host.ts";
 import { makeRecorder } from "./internal/records.ts";
 import { RunMember } from "./internal/member.ts";
@@ -492,6 +494,7 @@ const describeApp = async (appLayer: AppLayer, build: AppBuild): Promise<AppDesc
     FetchHttpClient.layer,
     KeyValueStore.layerMemory,
     Files.layer(undefined),
+    Process.layer(undefined),
     ConfigProvider.layer(ConfigProvider.fromEnvRecord({})),
     Layer.succeed(DurableClock.InMemoryThreshold, Duration.zero),
   );
@@ -1071,6 +1074,7 @@ class Invocation {
       FetchHttpClient.layer,
       KeyValueStore.layerSql({ table: "apps_key_value" }).pipe(Layer.provide(sql)),
       Files.layer(capabilities?.files),
+      Process.layer(capabilities),
       host,
       this.telemetry.layer,
       settingsOnFirstLookup,
@@ -1628,6 +1632,7 @@ export const makeEntrypoint = (
   build: AppBuild,
   options: RuntimeOptions = {},
 ): EntrypointClass => {
+  installRedirectGuard(heldSecrets);
   const settings: Settings_ = {
     appLayer,
     build,

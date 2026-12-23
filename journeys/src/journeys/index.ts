@@ -60,8 +60,12 @@ import * as upgrade from "./upgrade.ts";
 import * as webSignIn from "./web-sign-in.ts";
 import * as workflows from "./workflows.ts";
 import { seamJourneys } from "./seams.ts";
+import { openAppJourneys } from "./open-app.ts";
+import { nativeAppPageJourneys } from "./native-app-page.ts";
 
 export const journeys: ReadonlyArray<Journey> = [
+  ...openAppJourneys,
+  ...nativeAppPageJourneys,
   openDashboard.connect,
   openDashboard.unconnected,
   openDashboard.pairWithoutServer,
@@ -121,6 +125,8 @@ export const journeys: ReadonlyArray<Journey> = [
   cliSignIn.logoutCloud,
   cliSignIn.wrongCodeSelfHost,
   cliSignIn.wrongCodeCloud,
+  webSignIn.switchSelfHost,
+  webSignIn.switchCloud,
   webSignIn.passwordSelfHost,
   webSignIn.emailCodeCloud,
   webSignIn.signOutSelfHost,
@@ -229,6 +235,7 @@ export const journeys: ReadonlyArray<Journey> = [
   execute.pauseMcp,
   execute.pauseCli,
   executorApp.manage,
+  executorApp.checkOwnAccount,
   executorApp.feedbackOff,
   findAndCall.callMcp,
   findAndCall.callCli,

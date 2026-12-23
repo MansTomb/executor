@@ -11,7 +11,7 @@ import { remoteRegistry } from "./remote-registry.ts";
 import { aesGcmCredentials } from "./credentials.ts";
 import { PublicListingIconsHost, hostedExecutorOrigin } from "../contracts/registry.ts";
 import { defaultToolListingPolicy } from "../contracts/declarations.ts";
-import { storedApp } from "./apps.ts";
+import { storedApp } from "./stored-apps.ts";
 import { initializeAppRepository, recoverAppRepositories } from "./initial-source.ts";
 import { makeWorkflowRuns } from "./workflows.ts";
 import { Effect, Schema } from "effect";
@@ -193,6 +193,7 @@ export const createExecutor = (
     );
     const webhookSources = makeWebhookSources(db, crypto, options.hooks, {
       webhooks: webhooks.webhooks,
+      managedUnlessStopped: webhooks.managedUnlessStopped,
       liveDefinitions: webhooks.liveDefinitions,
       retarget: webhooks.retarget,
       createManaged: webhooks.createManaged,

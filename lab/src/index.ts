@@ -8,6 +8,7 @@ export { makeNormaliser, relativeTime, type Normaliser } from "./implementation/
 export {
   localHost,
   localHostWith,
+  localInstallation,
   localJobs,
   type LocalHostOptions,
   type LocalJob,
@@ -28,7 +29,7 @@ export {
 } from "./implementation/fresh-connections.ts";
 export * from "./contracts/journey.ts";
 export { launchBrowser, openBrowser } from "./implementation/browser.ts";
-export { checkoutCli, openCli } from "./implementation/cli.ts";
+export { checkoutCli, lockedSignInStore, openCli } from "./implementation/cli.ts";
 export { freePort, serviceHandle } from "./implementation/service.ts";
 export {
   fixedAnswer,
@@ -37,6 +38,7 @@ export {
   type FixedAnswer,
   type FixedServer,
 } from "./implementation/fixed-server.ts";
+export { startWebSocketEcho } from "./implementation/websocket-echo.ts";
 export { openAgent } from "./implementation/agent.ts";
 export { openOAuthAgent } from "./implementation/oauth-agent.ts";
 export { CloudStartFailed, cloudDefaults, cloudStandIns } from "./contracts/cloud.ts";
@@ -71,6 +73,7 @@ export {
 export {
   NpmPackFailed,
   packForRegistry,
+  serveNpmTarball,
   type PackedForRegistry,
 } from "./implementation/npm-registry.ts";
 export {
@@ -132,3 +135,5 @@ export {
   startCatalogFeed,
 } from "./implementation/catalog-feed.ts";
 export { openApi, apiEvidenceFiles } from "./implementation/api.ts";
+export { processProbe, stdioApp } from "./implementation/stdio-app.ts";
+export { isolateFetch } from "./implementation/isolate-fetch.ts";

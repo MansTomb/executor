@@ -3,6 +3,7 @@ import type { NetworkRefused } from "./network.ts";
 /** Credential-free OpenAPI request declarations and validation schemas retained with app source. */
 import { Schema, type Effect } from "effect";
 import { AccountId, HttpUrl, JsonObject } from "./schema.ts";
+import { parseUrl } from "../../../url.ts";
 import { ApiErrorResponse, type OpenapiResponseError } from "./api-response-error.ts";
 
 /** Tagged error shapes retain an explicit source for their public message. */
@@ -151,7 +152,12 @@ export const OpenapiMediaType = Schema.String.check(
  * declared length.
  */
 export class OpenapiError extends Schema.TaggedError<OpenapiError>()("OpenapiError", {
-  reason: Schema.Literals(["invalid_definition", "invalid_input", "request"]),
+  reason: Schema.Literals(["invalid_definition", "invalid_input", "request", "source_fetch"]),
+  /** Only the public document's origin. Paths, query strings and redirect targets can hold secrets. */
+  sourceOrigin: Schema.optionalKey(
+    HttpUrl.check(Schema.makeFilter((url) => parseUrl(url)?.origin === url)),
+  ),
+  sourceProblem: Schema.optionalKey(Schema.Literals(["redirect", "redirect_limit", "too_large"])),
   status: Schema.optional(Schema.Number),
   /** Absent only when the definition itself could not be read. */
   operation: Schema.optional(OpenapiFailedOperation),
@@ -173,6 +179,9 @@ export interface OpenapiTool {
 }
 /** Executable operations keyed by their generated names. */
 export type OpenapiTools = Readonly<Record<string, OpenapiTool>>;
+
+/** Limits for downloading a public definition, independent of the operations it declares. */
+export const openapiDocumentLimits = { maxRedirects: 3, maxBodyBytes: 40_000_000 } as const;
 
 /** Tool calls buffer one bounded result; live event streams require an authored subscription. */
 export const defaultOpenapiResponseLimits = {
@@ -198,9 +207,11 @@ const jsonMedia = new RegExp(
  * JSON5 are text with comments, which encoding or parsing as JSON would break.
  */
 export const isOpenapiJsonMedia = (type: string): boolean => jsonMedia.test(type);
-/** Media returned as text rather than a base64 file. JSON sequences remain unparsed text. */
+const yamlMedia = new RegExp(`^application/(?:(?:x-)?yaml|${mediaName}\\+yaml)\\s*(?:;|$)`, "i");
+/** YAML (RFC 9512) and JSON sequences are plain text, preserving comments and record boundaries. */
 export const isOpenapiTextMedia = (type: string): boolean =>
   isOpenapiJsonSequence(type) ||
+  yamlMedia.test(type) ||
   /^(?:text\/|application\/(?:[\w.-]+\+)?(?:json|xml)|application\/(?:hujson|javascript|x-www-form-urlencoded))/i.test(
     type,
   );

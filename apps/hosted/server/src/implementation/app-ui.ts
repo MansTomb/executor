@@ -10,6 +10,7 @@ import {
   AccountNotFound,
   AccountSelectionInvalid,
   OAuthReconnectRequired,
+  AppId,
   AppNotDeployed,
   AppAccounts,
   AppNotFound,
@@ -63,14 +64,21 @@ import { Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema, Stream }
 import { HttpApiBuilder } from "effect/http-api";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  AppSignInRefused,
   AppUiUnavailable,
   HostedAppRuntime,
   HostedAppSessions,
   HostedAppUiApi,
   type AppUiAddressInvalid,
+  type AppUiParent,
   type AppUiTarget,
 } from "../contracts/app-ui.ts";
-import { SessionAuthentication, CurrentUserId, type Principal } from "../contracts/auth.ts";
+import {
+  BearerAuthentication,
+  SessionAuthentication,
+  CurrentUserId,
+  Principal,
+} from "../contracts/auth.ts";
 import { HostedExecutor } from "../contracts/executor.ts";
 import {
   CurrentOrganization,
@@ -81,6 +89,7 @@ import {
   type OrganizationSlug,
 } from "../contracts/organization.ts";
 import { callerAccounts, stillLinked } from "./app-accounts.ts";
+import { hasSwitchedAccounts } from "./device-account-cookie.ts";
 import type { appAddresses } from "./app-addresses.ts";
 
 class CurrentAppUi extends Context.Service<
@@ -288,31 +297,38 @@ export const hostedAppUi = <R = never>(
         Effect.orDie,
       );
     });
-  const authorizeAttempt = (request: AppSignInId, principal: Principal) =>
+  const authorizeAttempt = (
+    request: AppSignInId,
+    parent: AppUiParent,
+    user: Principal["userId"],
+    isolated = false,
+  ) =>
     Effect.gen(function* () {
       const sessions = yield* HostedAppSessions;
-      const attempt = yield* sessions.pending(request);
+      const pending = yield* sessions.pending(request);
+      const attempt = pending.target;
       const [organization, app, access] = yield* Effect.all(
         [
           sessions.organization({ id: attempt.organization }),
           loadApp(attempt),
-          sessions.access(principal, attempt),
+          sessions.access(parent, user, attempt),
         ],
         { concurrency: "unbounded" },
       );
-      if (
-        !addresses.enabled ||
-        organization.slug !== attempt.slug ||
-        (yield* addresses.origin(app, organization.slug)) !== attempt.origin
-      )
-        return yield* new UiForbidden();
+      if (!addresses.enabled || organization.slug !== attempt.slug) return yield* new UiForbidden();
       yield* requireAppAccess(attempt.app, "use").pipe(
         Effect.provideService(CurrentOrganization, access),
-        Effect.provideService(CurrentUserId, principal.userId),
+        Effect.provideService(CurrentUserId, user),
         Effect.mapError(() => new UiForbidden()),
       );
       if (!isDeployed(app)) return yield* unavailable();
-      const code = yield* sessions.grant(request, attempt, principal);
+      const redirect = yield* addresses.signInRedirect(
+        app,
+        pending,
+        typeof parent === "string" ? { isolatedUser: isolated ? user : undefined } : undefined,
+      );
+      if (redirect !== undefined) return redirect;
+      const code = yield* sessions.grant(request, attempt, parent, user);
       return appSignInCallback(attempt.origin, request, Redacted.value(code));
     });
   const signInFailure = (error: { readonly _tag: string }): AppSignInFailure =>
@@ -321,20 +337,39 @@ export const hostedAppUi = <R = never>(
       : error._tag === "UiForbidden" || error._tag === "OrganizationForbidden"
         ? "forbidden"
         : "unavailable";
+  const launch = (open: string, id: string | null, user: Principal["userId"] | undefined) =>
+    Effect.gen(function* () {
+      const host = addresses.fromHost(URL.parse(open)?.host);
+      if (Option.isNone(host) || host.value.origin !== open || !("slug" in host.value.find))
+        return yield* new UiForbidden();
+      const app = yield* Schema.decodeUnknownEffect(AppId)(id).pipe(
+        Effect.mapError(() => new UiForbidden()),
+      );
+      return yield* addresses.browserOrigin(
+        { id: app, slug: host.value.find.slug },
+        host.value.slug,
+        user,
+      );
+    });
   const signIn = <E, R>(page: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const url = new URL(request.url, addresses.dashboardOrigin);
       const attempt = Schema.decodeUnknownOption(AppSignInId)(url.searchParams.get("request"));
-      if (Option.isNone(attempt)) return yield* page;
+      const open = url.searchParams.get("open");
+      if (Option.isNone(attempt) && open === null) return yield* page;
       const principal = yield* Effect.flatMap(SessionAuthentication, (authentication) =>
         authentication.current(new Headers(request.headers)),
       );
       if (principal === null) {
-        const login = new URLSearchParams({ redirect: `/app-auth?request=${attempt.value}` });
+        const login = new URLSearchParams({ redirect: `/app-auth${url.search}` });
         return appRedirect(`/login?${login}`);
       }
-      return yield* authorizeAttempt(attempt.value, principal).pipe(
+      const isolated = hasSwitchedAccounts(request.cookies);
+      const location = Option.isSome(attempt)
+        ? authorizeAttempt(attempt.value, principal.sessionId, principal.userId, isolated)
+        : launch(open ?? "", url.searchParams.get("app"), isolated ? principal.userId : undefined);
+      return yield* location.pipe(
         Effect.map(appRedirect),
         Effect.catch((error) =>
           Effect.succeed(
@@ -416,6 +451,30 @@ export const hostedAppUi = <R = never>(
               );
             });
           return yield* (appsHost === undefined ? todays : appsHost.icon(todays))(app);
+        }),
+      )
+      .handle("signIn", ({ payload }) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const refused = (reason: AppSignInFailure) => new AppSignInRefused({ reason });
+          if (request.headers.authorization === undefined)
+            return yield* refuse("missing", refused("forbidden"));
+          const { organization } = yield* CurrentOrganization;
+          const bearer = yield* BearerAuthentication;
+          const caller = yield* bearer
+            .authenticate(new Headers(request.headers), organization)
+            .pipe(Effect.mapError(() => refused("forbidden")));
+          if (caller.grant === undefined || caller.access.organization !== organization)
+            return yield* refuse("bearer_not_allowed", refused("forbidden"));
+          const user = yield* Schema.decodeUnknownEffect(Principal.fields.userId)(
+            caller.userId,
+          ).pipe(Effect.mapError(() => refused("unavailable")));
+          const location = yield* authorizeAttempt(
+            payload.request,
+            { grant: caller.grant.id },
+            user,
+          ).pipe(Effect.mapError((error) => refused(signInFailure(error))));
+          return { location };
         }),
       ),
   ).pipe(Layer.provide(requestRejections));

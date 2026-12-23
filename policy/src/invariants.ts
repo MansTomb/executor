@@ -1,6 +1,540 @@
 import type { Invariant } from "./contracts/test.ts";
 
 export const invariants = {
+  "release-lookup-reads-every-page": {
+    file: "ci/test/published-releases.test.ts",
+    rule: "The publisher finds a release by its tag wherever GitHub lists it, however many newer releases come first, and finds none only when no page holds the tag.",
+    whyNoSurface:
+      "The rehearsal repository holds too few releases to fill a page, so a rehearsed publication cannot tell a lookup that stops after the first one.",
+    imports: ["../src/implementation/published-releases.ts"],
+  },
+  "cloud-retired-test-addresses-skip-the-database": {
+    file: "apps/hosted/cloud/test/retired-test-addresses.test.ts",
+    rule: "Cloud answers 404 for an app address under a generated test stage's name before any handler or database lookup runs. Every other address, including those of a live test stage, reaches the handler.",
+    whyNoSurface:
+      "A visitor sees a refusal either way. Only a counted handler shows that the request stopped before the lookup.",
+    imports: [
+      "../src/infrastructure/retired-test-addresses.ts",
+      "@executor-js/hosted-server/app-ui",
+      "effect/http",
+    ],
+  },
+  "mobile-identity-isolation": {
+    file: "apps/mobile/test/identities.test.ts",
+    rule: "Mobile retains existing grants, isolates refresh and sign-out by grant, and binds approvals, app opens and notification taps to the selected user and organization.",
+    whyNoSurface:
+      "No journey drives Expo's native keychain, OAuth browser, or notification responses.",
+    imports: ["../src/implementation/identities.ts", "../src/contracts/cloud.ts"],
+  },
+  "cloud-dashboard-batch-resources": {
+    file: "apps/hosted/cloud/test/batch-execution.test.ts",
+    rule: "Cloud shares SQL pool and executor initialization across reads in a dashboard batch. Concurrent requests have distinct resources. Each read keeps its own scope, which closes before the request releases its executor and then its pool.",
+    whyNoSurface:
+      "Dashboard responses do not expose resource identities or cleanup order. The test streams concurrent requests through the Cloud batch route and real dashboard batch handler with counted acquisitions in place of database and executor construction.",
+    imports: [
+      "../src/infrastructure/batch-execution.ts",
+      "@executor-js/dashboard-start/batch-host",
+      "alchemy/Runtime/ExecutionMemo",
+    ],
+  },
+  "executor-icon-independent-of-catalog": {
+    file: "packages/dashboard-start/test/apps-ui.test.ts",
+    rule: "The built-in Executor card shows /favicon.png before the catalog arrives and keeps that image when a catalog app of the same name supplies another icon.",
+    whyNoSurface:
+      "Web journeys check the settled Apps page. They cannot hold the catalog response across the initial render or observe a skeleton that vanishes before the checkpoint.",
+    imports: ["./apps-dom.ts", "@executor-js/sdk", "react", "react-dom/client"],
+  },
+  "apps-filtered-empty-keeps-controls": {
+    file: "packages/dashboard-start/test/apps-ui.test.ts",
+    rule: "When a hosted filter narrows a populated list to zero apps, the search field and Add app stay mounted in the Apps header and toolbar. The unfiltered empty state still supplies its own action.",
+    whyNoSurface:
+      "The hosted Apps journeys are blocked on default app provisioning and a settled checkpoint cannot distinguish a mounted search field from a replacement that lost focus.",
+    imports: ["./apps-dom.ts", "@executor-js/sdk", "react", "react-dom/client"],
+  },
+  "desktop-download-menu-outside-dialog": {
+    file: "packages/dashboard-start/test/apps-ui.test.ts",
+    rule: "The Install as app dialog opens the two alternate desktop downloads in a menu outside its scroll container with the corresponding release links. The standalone download control keeps its inline disclosure.",
+    whyNoSurface:
+      "Web journeys run Linux Chromium and cannot choose a Mac or Windows browser. Linux shows the downloads inline and never has the Other platforms button in the dialog.",
+    imports: ["./apps-dom.ts", "react", "react-dom/client"],
+  },
+  "dashboard-workflow-start-scoped-first-pages": {
+    file: "packages/ui/test/resource-atoms.test.ts",
+    rule: "Starting a workflow acknowledges the returned run on the first page of all runs and the matching workflow in the same app and organization, without changing other filters, cursors or organizations.",
+    whyNoSurface:
+      "A journey sees the list after the next request settles. Only the atom registry can inspect both mounted pages between the confirmed write and the next read.",
+    imports: ["@executor-js/sdk", "@executor-js/ui/contracts/resources"],
+  },
+  "dashboard-webhooks-scope-and-denial": {
+    file: "packages/ui/test/resource-atoms.test.ts",
+    rule: "Webhook reads and actions are scoped to the target and only a failure rejected by the host's retention policy clears the previous result.",
+    whyNoSurface:
+      "A journey switches organizations by navigating away. It cannot compare simultaneous atom identities or control the failure between two reads of one mounted query.",
+    imports: ["@executor-js/sdk", "@executor-js/ui/contracts/resources"],
+  },
+  "release-homebrew-preserves-signed-libraries": {
+    file: "ci/test/homebrew-signing.test.ts",
+    rule: "Every macOS formula protects the signed native modules and their libraries through Homebrew relocation, then verifies that the installed Keychain module has the CLI signing team.",
+    whyNoSurface:
+      "Only the generated release formula controls what Homebrew sees during relocation. The macOS release job also runs brew test against the installed keg.",
+    imports: ["../src/implementation/publication.ts", "node:path"],
+  },
+  "cloud-dashboard-render-ends-cleanly": {
+    file: "apps/hosted/cloud/test/document-transfer.test.ts",
+    rule: "Upgraded Dashboard and Api Workers exchange plain response metadata and stream the body through the Api's writable stream. Even with slow readers, workerd records the render as complete (cloudflare/workerd#8674). During rollout or rollback, either Worker can still exchange a complete document with its previous counterpart using the Response protocol.",
+    whyNoSurface:
+      "Cloud journeys render every page through the Dashboard Worker, but the page a person sees is complete either way: the hang is reported only in the Dashboard Worker's own invocation outcome, which workerd gives to tail Workers and Cloudflare's observability, and lab attaches no tail Worker and reads no outcome.",
+    imports: [
+      "../src/implementation/document-transfer.ts",
+      "../testing/document-transfer/workerd.ts",
+    ],
+  },
+  "mcp-skill-listings-overlap-per-caller": {
+    file: "packages/mcp/test/skill-listings.test.ts",
+    rule: "Concurrent MCP skills/list requests for an app version load each caller's own skills. Sessions of the same caller share the in-flight load and a later listing starts a fresh load.",
+    whyNoSurface:
+      "A journey cannot hold an app's skill load open while several callers list skills on one server or count how many times the backend loads the skills.",
+    imports: ["../src/index.ts", "@executor-js/sdk/core"],
+  },
+  "mcp-skill-listings-independent-deadlines": {
+    file: "packages/mcp/test/skill-listings.test.ts",
+    rule: "Each skills/list request waits up to five seconds for a running load. When one request times out, another request from the same caller can still use that load until its own deadline.",
+    whyNoSurface:
+      "A journey cannot hold a skill load open across the first request's deadline and release it at a controlled time before the second session's deadline.",
+    imports: ["../src/index.ts", "@executor-js/sdk/core"],
+  },
+  "mcp-truncated-text-valid-unicode": {
+    file: "packages/mcp/test/truncated-text.test.ts",
+    rule: "Text the MCP surface shortens to a limit, such as a direct tool's description, a search result's summary or an error message, ends in … after whole characters only: a cut that would fall between the two halves of a surrogate pair drops the whole character, so the text stays valid Unicode.",
+    whyNoSurface:
+      "Surface apps describe their tools in short ASCII text; only a description longer than the limit with an emoji or other astral character at the cut shows a split pair.",
+    imports: ["../src/implementation/tool-surface.ts", "@executor-js/sdk/core"],
+  },
+  "apps-json-schema-field-presence": {
+    file: "packages/apps/test/json-schema-fields.test.ts",
+    rule: "The published schema and the Apps parser agree on optional and defaulted fields. Omitted fields are accepted, defaults are applied, and only nullable fields accept null.",
+    whyNoSurface:
+      "Only the app author can parse values directly and compare the result, including which keys were filled in, with validation of the exported document for arbitrary defaults.",
+    imports: ["../src/implementation/schema.ts"],
+  },
+  "apps-json-schema-nested-documents": {
+    file: "packages/apps/test/json-schema-fields.test.ts",
+    rule: "An imported JSON Schema retains its constraints under object fields, arrays, records and field modifiers. Each local reference still resolves to its own definition when siblings use the same name.",
+    whyNoSurface:
+      "A tool signature omits document pointers and definition placement. Comparing the exported document with the author's decoder for arbitrary field names requires both representations.",
+    imports: ["../src/implementation/schema.ts"],
+  },
+  "apps-json-schema-declared-draft": {
+    file: "packages/apps/test/json-schema-draft.test.ts",
+    rule: "Imported JSON Schema validation recognizes draft 4, 6, 7 and 2019-09 over HTTP and HTTPS with an optional empty fragment. Draft 4 honors boolean exclusiveMinimum, and drafts 6 and 7 ignore siblings of a reference.",
+    whyNoSurface:
+      "The test varies the upstream document's dialect URI while holding the tool schema and values fixed. The upstream servers in surface tests supply a fixed dialect.",
+    imports: ["../src/implementation/schema.ts"],
+  },
+  "openapi-call-asks-for-one-answer-type": {
+    file: "packages/apps/test/openapi-accept.test.ts",
+    rule: "Without an explicit Accept value, an OpenAPI call requests the first JSON media type among successful responses, then the first declared success type if none is JSON. It omits Accept if no 2xx response declares a media type.",
+    whyNoSurface:
+      "Only the upstream sees the Accept header. A provider that offers a JSON commit and a diff can return either when a caller asks for both, so a successful tool result alone cannot establish the request.",
+    imports: ["../src/contracts/openapi.ts", "../src/implementation/openapi-request.ts"],
+  },
+  "openapi-call-sends-declared-accept": {
+    file: "packages/apps/test/openapi-accept.test.ts",
+    rule: "An OpenAPI tool sends the supplied value of its declared Accept parameter as the entire Accept header, regardless of the parameter name's case.",
+    whyNoSurface:
+      "An API can ignore Accept and return the same data either way. The test observes the header sent to the API, including a request for a policy file with HuJSON comments.",
+    imports: ["../src/contracts/openapi.ts", "../src/implementation/openapi-request.ts"],
+  },
+  "openapi-account-credential-over-empty-alternative": {
+    file: "packages/apps/test/openapi-security.test.ts",
+    rule: "When an OpenAPI operation allows anonymous access, a linked account supplies credentials for the first nonempty security alternative it fully satisfies. If none matches, the call is anonymous.",
+    whyNoSurface:
+      "An API can return public data to either caller. Only the received headers distinguish anonymous access from a linked account. The test compiles an OpenAPI document and inspects the resulting tool's requests.",
+    imports: ["../src/implementation/openapi-compile.ts", "../src/implementation/openapi.ts"],
+  },
+  "openapi-empty-alternative-calls-without-account": {
+    file: "packages/apps/test/openapi-security.test.ts",
+    rule: "Without an account, an OpenAPI operation with an empty security alternative is listed and can be called anonymously regardless of that alternative's position.",
+    whyNoSurface:
+      "The tool list shows availability but cannot establish which credentials the app sends. The test compiles an OpenAPI document and records the headers on each anonymous call.",
+    imports: ["../src/implementation/openapi-compile.ts", "../src/implementation/openapi.ts"],
+  },
+  "openapi-query-sent-as-serialized": {
+    file: "packages/apps/test/openapi-query.test.ts",
+    rule: "OpenAPI tool requests preserve the declared query style, including bare commas between items, repeated keys, %20 for spaces and reserved characters allowed in a URI query.",
+    whyNoSurface:
+      "Providers often decode different query strings to the same values. The test runs the compiler and request builder and inspects the exact URL passed to fetch.",
+    imports: [
+      "../src/contracts/openapi.ts",
+      "../src/contracts/schema.ts",
+      "../src/implementation/openapi-compile.ts",
+      "../src/implementation/openapi.ts",
+    ],
+  },
+  "openapi-query-reserved-hash-refused": {
+    file: "packages/apps/test/openapi-query.test.ts",
+    rule: "An OpenAPI call with a literal # in an allowReserved query value fails with invalid_input before sending a request.",
+    whyNoSurface:
+      "The caller sees a tool failure but cannot tell whether the provider received a truncated query. The test records every outgoing request.",
+    imports: [
+      "../src/contracts/openapi.ts",
+      "../src/contracts/schema.ts",
+      "../src/implementation/openapi-compile.ts",
+      "../src/implementation/openapi.ts",
+    ],
+  },
+  "invocation-fetch-query-sent-as-written": {
+    file: "packages/telemetry/test/invocation-fetch-query.test.ts",
+    rule: "A tool's fetch sends its URL's path and query exactly as serialized, dropping the fragment and preserving repeated keys, empty values, a bare ?, commas, slashes, colons and escapes on GET, text, keepalive and streamed requests.",
+    whyNoSurface:
+      "Tool results do not expose the request target. A loopback server records the actual request line and body sent by the invocation fetch adapter.",
+    imports: ["../src/context.ts", "node:http"],
+  },
+  "openapi-yaml-media-is-text": {
+    file: "packages/apps/test/openapi-media.test.ts",
+    rule: "OpenAPI tools send and receive application/yaml, application/x-yaml, application/*+yaml and text/yaml bodies as plain text, including media types with mixed case or parameters.",
+    whyNoSurface:
+      "No feature-map surface installs a tool with a YAML body. The OpenAPI test app also verifies its schema and round-trips YAML through the same classifier.",
+    imports: ["../src/contracts/openapi.ts"],
+  },
+  "openapi-binary-media-stays-binary": {
+    file: "packages/apps/test/openapi-media.test.ts",
+    rule: "OpenAPI tools keep binary media such as application/octet-stream, application/pdf and image/png as base64, including media types with mixed case or parameters.",
+    whyNoSurface:
+      "No feature-map surface installs a tool with binary bodies. The test checks the media classifier across many spellings and parameters.",
+    imports: ["../src/contracts/openapi.ts"],
+  },
+  "account-app-status-prefers-sign-in": {
+    file: "packages/ui/test/account-app-status.test.ts",
+    rule: "On Accounts and each app's Accounts tab, a sign-in that needs reconnection or has reached its reconnect time shows Needs sign-in. An unavailable account shows a warning too. Both states take precedence over any earlier check. Otherwise each app shows only its own check.",
+    whyNoSurface:
+      "The OAuth stand-ins cannot issue a non-renewable grant that expires after an app records a successful check, and journeys cannot advance the running product's clock past expiry.",
+    imports: ["@executor-js/sdk"],
+  },
+  "app-telemetry-http-client-spans-named-by-method": {
+    file: "packages/telemetry/test/app-traces.test.ts",
+    rule: "A request an app sends through its invocation's fetch, with any method and whatever the service answers, is traced as one client span named `http.client <METHOD>`, and every span of the invocation keeps its name through the app telemetry allowlist instead of becoming `app.unrecognized`.",
+    whyNoSurface:
+      "Span names reach only the operator's trace collector; no product surface returns an app's traces, and the in-process hosts export none.",
+    imports: ["../src/app-records.ts", "../src/context.ts", "../src/relay.ts"],
+  },
+  "app-telemetry-batch-carries-every-parent": {
+    file: "packages/telemetry/test/app-traces.test.ts",
+    rule: "An invocation preserves its remote parent and exports completed spans only when it also exports all their local ancestors. An unfinished ancestor leaves its descendants out of the reply. An oversized span and its completed descendants count as capacity drops.",
+    whyNoSurface:
+      "Traces reach only the operator's trace collector, and when background work ends relative to the reply depends on timing no surface controls; only the collected batch shows which spans it carries.",
+    imports: ["../src/relay.ts"],
+  },
+  "cloud-telemetry-idle-spans-left-out": {
+    file: "packages/telemetry/test/idle-spans.test.ts",
+    rule: "A Cloud isolate's trace export leaves out a listed high-volume internal span only when it succeeded in no measurable time with no event, link, interruption or runner refusal. Every other span is exported, and each one hangs from its nearest exported ancestor.",
+    whyNoSurface:
+      "Traces reach only the operator's trace collector; the test reads the batch the isolate sends it.",
+    imports: ["../src/idle-spans.ts", "../src/isolate.ts", "../src/transport.ts"],
+  },
+  "cloud-telemetry-app-records-share-one-export": {
+    file: "packages/telemetry/test/isolate-app-records.test.ts",
+    rule: "Every span a Cloud isolate's app calls hand over reaches the collector once, in one export for all the calls of that second, and the export is tried again when the collector answers that it is busy.",
+    whyNoSurface:
+      "Traces reach only the operator's trace collector; the test reads the batches the isolate sends it.",
+    imports: ["../src/app-forwarder.ts", "../src/isolate.ts", "../src/transport.ts"],
+  },
+  "cloud-telemetry-lost-export-recorded": {
+    file: "packages/telemetry/test/isolate-app-records.test.ts",
+    rule: "When the collector refuses every attempt at an export, the isolate's next export carries a record of the loss with the signal and the number of records lost.",
+    whyNoSurface:
+      "The record reaches only the operator's collector, where a monitor counts it; the test reads the batches the isolate sends.",
+    imports: ["../src/app-forwarder.ts", "../src/isolate.ts", "../src/transport.ts"],
+  },
+  "mcp-optional-refusals-not-failures": {
+    file: "packages/apps/test/mcp-optional-refusals.test.ts",
+    rule: "When an MCP server refuses the optional event stream GET and the session-ending DELETE with 405, as the Streamable HTTP spec allows, a discovery that lists every tool records each refused request with its 405 response status and no error.",
+    whyNoSurface:
+      "A discovery that succeeds lists the same tools whether its spans failed or not; span status reaches only the operator's trace collector, which no surface returns.",
+    imports: ["../src/implementation/mcp.ts", "@executor-js/telemetry"],
+  },
+  "oauth-renewal-survives-process-death": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "When a process is killed after a service replaced a refresh token and before the new one is saved, the next process saves that answer instead of sending the spent token. The spent token is sent once, and an answer found after its access token expired is renewed again.",
+    whyNoSurface:
+      "No surface can stop a process between a service's answer and the save. The test kills the renewing process there, with the relay in a real workerd and storage on disk.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-answer-used-once": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "A kept renewal answer serves only the grant state it was asked for. Once a renewal is saved, a later renewal asks the service again, even if the service repeats its tokens and the kept answer could not be dropped.",
+    whyNoSurface:
+      "Which requests reach the service, and an answer the relay failed to drop, show on no surface. The test counts the service's requests and drops the relay's deletions.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-drop-names-its-answer": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "Dropping a renewal's kept answer removes that answer only, so a drop that arrives late leaves the answer to a later renewal in place.",
+    whyNoSurface: "No surface shows the relay's kept answers or delays its deletions.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-answer-returned-at-once": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "The renewal relay returns a service's answer without waiting to keep it, so the renewing process can save it even if the relay fails before its own copy is stored.",
+    whyNoSurface: "No surface can stall or stop the relay's storage. The test stalls it.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-works-without-relay": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "A renewal waits a bounded time to reach the relay. If it cannot, the service was not contacted, and the renewing process sends the request itself, once.",
+    whyNoSurface:
+      "No surface can make the relay unreachable or slow. The test refuses or stalls it.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-unknown-outcome-waits": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "After a renewal is handed to the relay and no answer returns, the refresh token is not sent directly. The grant stays usable, and the next renewal to reach the relay saves the kept answer.",
+    whyNoSurface:
+      "No surface can cut the relay's reply or count the service's requests. The test does both.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-relay-off-is-direct": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "While a host does not send renewals through the relay, an ordinary renewal calls only the service. A renewal another server handed to the relay with its outcome unknown is still looked up there.",
+    whyNoSurface:
+      "No surface shows which process sent a renewal. The test counts calls to the relay.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "oauth-renewal-direct-claim-is-ordinary": {
+    file: "packages/sdk/test/oauth-renewal-crash.test.ts",
+    rule: "Only a renewal handed to the relay is claimed as relayed. One sent directly because the relay is away takes an ordinary claim, so if its process dies the next one renews without the relay.",
+    whyNoSurface:
+      "No surface shows how a renewal was claimed or can take the relay away. The test does.",
+    imports: ["../testing/renewal-relay.ts"],
+  },
+  "large-listing-shared-while-in-use": {
+    file: "packages/sdk/test/large-listing-sharing.test.ts",
+    rule: "A tool listing too large for a Cloud isolate to retain is loaded once while its copy is still in memory, however many pages and readers there are, and remembering it does not keep it there. Another account selection never shares it, and a change to the app's data forgets it. Past the change check window the stored copy is read again: the same one is not decoded twice, a newer one is served, and an older one never replaces it.",
+    whyNoSurface:
+      "Every surface returns the same tools whether a listing was loaded once or for each page. The test counts loads and collects garbage between reads.",
+    imports: ["../testing/large-listing.ts"],
+  },
+  "large-listings-remembered-are-bounded": {
+    file: "packages/sdk/test/large-listing-sharing.test.ts",
+    rule: "A process remembers at most 32 tool listings that are too large to retain, however many it reads.",
+    whyNoSurface: "What a process remembers changes only its memory, which no surface shows.",
+    imports: ["../testing/large-listing.ts"],
+  },
+  "large-listing-never-replaces-newer": {
+    file: "packages/sdk/test/large-listing-sharing.test.ts",
+    rule: "When a listing shrinks below the size a process retains, a slower read of the older, larger one does not replace it.",
+    whyNoSurface:
+      "No surface can delay one read of a stored listing past another. The test stores both.",
+    imports: ["../testing/large-listing.ts"],
+  },
+  "app-worker-idle-unload-ends-cleanly": {
+    file: "packages/sdk/test/app-worker-retirement.test.ts",
+    rule: "The app Worker stays loaded during a call. After five idle minutes its retirement RPC completes without a workerd error, and a call of the same name immediately loads a new Worker.",
+    whyNoSurface:
+      "A tool returns the same result whether the idle Worker retired cleanly or killed its own RPC. Only workerd reports that internal error. The test runs the residency sweep against a real Worker Loader with a controlled clock and counts cold starts.",
+    imports: ["../testing/retirement-workerd.ts"],
+  },
+  "openapi-refusal-quotes-only-stated-message": {
+    file: "packages/apps/test/openapi-refusals.test.ts",
+    rule: "A 4xx answer no declared error matches carries at most the message and code the API stated in a JSON body of 64 KiB or less.",
+    whyNoSurface:
+      "A caller sees one refused call at a time. Only the app's fetch can answer with every body shape, media type and size.",
+    imports: [
+      "../src/openapi.ts",
+      "../src/index.ts",
+      "../src/host.ts",
+      "../src/contracts/host.ts",
+      "./skill-cache.ts",
+    ],
+  },
+  "openapi-refusal-hides-account-secrets": {
+    file: "packages/apps/test/openapi-refusals.test.ts",
+    rule: "Every account secret an API echoes in the message of a refused call is replaced, as is, JSON-escaped, URL-encoded or as Basic credentials, including one the 1,024-character bound cuts.",
+    whyNoSurface:
+      "A caller sees only the replaced text. Only the app host can be given known account secrets and pair them with answers that echo each spelling at each cut.",
+    imports: [
+      "../src/openapi.ts",
+      "../src/index.ts",
+      "../src/host.ts",
+      "../src/contracts/host.ts",
+      "./skill-cache.ts",
+    ],
+  },
+  "refused-call-quotes-stated-message-on-every-path": {
+    file: "packages/apps/test/openapi-refusals.test.ts",
+    rule: "A 403 from an imported OpenAPI operation, or any 4xx an app passes to decodeJson, carries the message the service stated with account secrets replaced. decodeJson leaves the body readable, and a 5xx or a body in another format adds nothing.",
+    whyNoSurface:
+      "A caller sees the quoted message, not whether the app could still read the body after decodeJson refused it.",
+    imports: [
+      "../src/openapi.ts",
+      "../src/index.ts",
+      "../src/host.ts",
+      "../src/contracts/host.ts",
+      "./skill-cache.ts",
+    ],
+  },
+  "openapi-document-redirects": {
+    file: "packages/apps/test/openapi-source.test.ts",
+    rule: "The OpenAPI document loader follows at most three redirects on the original origin and releases intermediate response bodies.",
+    whyNoSurface:
+      "Only the app author's fetch implementation observes the redirect hops, cancellation and request signal while discovering tools.",
+    imports: ["../src/openapi.ts"],
+  },
+  "openapi-document-destination": {
+    file: "packages/apps/test/openapi-source.test.ts",
+    rule: "A redirected document's final address determines its relative servers and revision even when the document text and configured URL stay the same.",
+    whyNoSurface:
+      "The host sees the same tool and result from either revision. Only the upstream fetch observes which server path the app used after a document moved.",
+    imports: ["../src/openapi.ts", "../src/index.ts", "../src/host.ts", "./skill-cache.ts"],
+  },
+  "openapi-document-diagnostics": {
+    file: "packages/apps/test/openapi-source.test.ts",
+    rule: "Discovery and direct resolution report failed OpenAPI downloads with the source origin and available HTTP status, keep invalid documents distinct, and omit private URL parts, response text and transport errors.",
+    whyNoSurface:
+      "A caller sees the presented failure. Only the app host can check the failure fields before presentation, observe each rejected response being released and supply a stream that fails after the headers arrive.",
+    imports: ["../src/openapi.ts", "../src/index.ts", "../src/host.ts", "./skill-cache.ts"],
+  },
+  "desktop-mac-launcher-signature": {
+    file: "apps/local/desktop/test/mac-launcher.test.ts",
+    rule: "The desktop app stages the complete macOS launcher with its own identifier, link, executable and icon, then signs and strictly verifies the bundle before it can replace an installed launcher. A launcher from an earlier release without a resource seal needs a refresh.",
+    whyNoSurface:
+      "No journey driver runs packaged Electron on macOS or observes the staged files and codesign results before the launcher appears in Finder.",
+    imports: ["../src/implementation/mac-launcher.ts", "@effect/platform-node"],
+  },
+  "apps-catalog-revisions-bounded": {
+    file: "packages/apps/test/catalog-revisions.test.ts",
+    rule: "Repeated successful catalog changes retain only the current and preceding revisions, including chunks, named tools, pages and summaries.",
+    whyNoSurface:
+      "Only the cache store can count the entries and bytes retained after each publication. The returned catalog contains no storage metadata.",
+    imports: [
+      "../src/implementation/catalog-cache.ts",
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+    ],
+  },
+  "apps-catalog-revisions-failure": {
+    file: "packages/apps/test/catalog-revisions.test.ts",
+    rule: "A failed refresh leaves the published catalog readable and removes parts staged by failed batch writes.",
+    whyNoSurface:
+      "Only the cache host can fail a specific write or publication and observe the retained parts and subsequent upstream requests.",
+    imports: [
+      "../src/implementation/catalog-cache.ts",
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+    ],
+  },
+  "apps-catalog-revisions-reader": {
+    file: "packages/apps/test/catalog-revisions.test.ts",
+    rule: "When two publications overtake a catalog read, missing parts cause a complete read of the replacement revision.",
+    whyNoSurface:
+      "Only the cache transport can suspend the result of a manifest acquisition and publish two replacements before returning it to a reader.",
+    imports: [
+      "../src/implementation/catalog-cache.ts",
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+    ],
+  },
+  "apps-catalog-revisions-rollback": {
+    file: "packages/apps/test/catalog-revisions.test.ts",
+    rule: "Republishing earlier content remains readable after delayed removal of the original publication.",
+    whyNoSurface:
+      "Only the cache transport can deliver an invalidation after its caller has timed out and the source has reverted.",
+    imports: [
+      "../src/implementation/catalog-cache.ts",
+      "../src/skills.ts",
+      "./skill-cache.ts",
+      "@executor-js/app-cache/contracts",
+    ],
+  },
+  "scheduled-occurrence-retried-only-before-start": {
+    file: "packages/sdk/test/scheduled-run-retries.test.ts",
+    rule: "When a runner stops, by crash or shutdown, before it called a scheduled run's tool, the run ends as RunnerStoppedBeforeStart and the same occurrence is due again, once, unless the schedule changed meanwhile. Once the tool was called the occurrence is never due again. A runner whose run was recovered calls nothing.",
+    whyNoSurface:
+      "A request cannot stop a host between claiming a run and calling its tool, or start a second runner while the first is still held there. The test holds a runner at each point.",
+    imports: [
+      "../src/contracts/app-slug.ts",
+      "../src/contracts/schedules.ts",
+      "../src/contracts/shared.ts",
+      "../src/implementation/database.ts",
+      "../src/implementation/host-crypto.ts",
+      "../src/implementation/schedules.ts",
+      "../src/implementation/storage.ts",
+      "fumadb-effect/pglite",
+    ],
+  },
+  "webhook-source-reads-only-live-subscriptions": {
+    file: "packages/sdk/test/managed-webhooks.test.ts",
+    rule: "Reconciling one account's webhook source reads only the subscriptions Executor set up for that app and account whose status is not stopped, in id order, whatever other subscriptions the app keeps.",
+    whyNoSurface:
+      "A source reconciles alike whether or not its stopped history was read; the history of one app that replaces its subscriptions made that read most of what Postgres sent, which no response shows.",
+    imports: [
+      "../src/contracts/shared.ts",
+      "../src/implementation/database.ts",
+      "../src/implementation/host-crypto.ts",
+      "../src/implementation/storage.ts",
+      "../src/implementation/webhooks.ts",
+      "fumadb-effect/pglite",
+    ],
+  },
+  "webhook-sweep-outlives-a-failed-pass": {
+    file: "packages/sdk/test/worker-recovery.test.ts",
+    rule: "The webhook sweep checks immediately for more work after a full batch and waits for the next wake after a failed pass, even when it encounters a defect. Closing its scope stops an in-flight pass.",
+    whyNoSurface:
+      "Deleting an app exercises normal lease cleanup. A request cannot force an arbitrary defect, mixed failure or interruption in the dispatcher, or show the time of the following sweep.",
+    imports: [
+      "../src/contracts/shared.ts",
+      "../src/contracts/webhooks.ts",
+      "../src/implementation/schedule-worker.ts",
+    ],
+  },
+  "event-delivery-outlives-a-failed-pass": {
+    file: "packages/sdk/test/worker-recovery.test.ts",
+    rule: "Event delivery keeps draining full batches and runs again after a failed pass, even when it encounters a defect. Closing its scope stops an in-flight delivery.",
+    whyNoSurface:
+      "The API can record events but cannot inject a dispatcher defect or interrupt a single pass. The test controls the outcome of each batch and observes the time of the next delivery.",
+    imports: ["../src/contracts/shared.ts", "../src/implementation/event-worker.ts"],
+  },
+  "repeating-job-outlives-a-failed-pass": {
+    file: "packages/sdk/test/worker-recovery.test.ts",
+    rule: "Scheduled maintenance jobs keep their interval after a failure, a defect or an interruption of a single pass. Closing the server scope stops an in-flight job.",
+    whyNoSurface:
+      "No request can make repository recovery, workflow reconciliation, grant expiry or log pruning fail on demand. The test controls individual passes and closes the scope during the next one.",
+    imports: ["../src/contracts/shared.ts", "../src/implementation/repeating-job.ts"],
+  },
+  "apps-host-dashboard-follows-redeploy": {
+    file: "packages/apps-host/test/dashboard-deployments.test.ts",
+    rule: "A dashboard view reused across requests returns the active version's tool list, index and details on the first read after a redeploy. Reads within one request share its deployment lookup.",
+    whyNoSurface:
+      "A journey cannot switch versions between two reads in the same request or control whether multiple requests reach the same long-lived dashboard view.",
+    imports: [
+      "../src/node/dashboard-view.ts",
+      "../src/node/executor.ts",
+      "../src/node/request-deployments.ts",
+      "../src/node/storage.ts",
+      "@executor-js/sdk/core",
+    ],
+  },
+  "apps-host-per-member-app-keeps-server-icons": {
+    file: "packages/apps-host/test/per-member-icons.test.ts",
+    rule: "Activating a version stores the icons its MCP server declares, in order and with their themes, even when listing tools requires a member's account.",
+    whyNoSurface:
+      "The shipped journey fixtures have no app whose MCP server declares themed icons during initialization and then refuses tools/list without a member.",
+    imports: ["../testing/per-member-icons.ts"],
+  },
+  "apps-failure-script-filter": {
+    file: "packages/apps/test/app-failure.test.ts",
+    rule: "A script load error opens the app failure dialog and sends a trace only for same-origin JavaScript bundles under /_executor/assets/ or root-relative scripts declared in the app document. The trace contains the asset path without the query or fragment.",
+    whyNoSurface:
+      "The overlay runs before app modules load. The in-process hosts cannot inject a script into an app page and block its request in the browser.",
+    imports: [
+      "node:vm",
+      "../src/implementation/browser-scripts.gen.ts",
+      "../src/implementation/ui-document.ts",
+    ],
+  },
   "apps-skill-catalog-cache-oversized-entry": {
     file: "packages/apps/test/skill-catalog-cache.test.ts",
     rule: "A single skill larger than a cache entry can be loaded and read again from the app cache with every file intact.",
@@ -1035,6 +1569,19 @@ export const invariants = {
       "Data steps run only from the deployed Cloud's per-minute cron against its production journal, with CLOUD_DATA_STEPS set to apply; lab runs one Api with no twin and no apply-through setting, so no journey can see which steps a worker applies.",
     imports: ["../src/contracts/data-steps-through.ts"],
   },
+  "desktop-hosted-identity-isolation": {
+    file: "apps/local/desktop/test/hosted-identity.test.ts",
+    rule: "Each hosted user in a team has a separate desktop account, menu entry, app links and permissions. Existing account keys survive upgrades, and signing in again restores only the requested user on the same team and server.",
+    whyNoSurface:
+      "No journey driver runs Electron with a saved profile, switches between two people in the same team or opens installed app links in that profile.",
+    imports: [
+      "../src/contracts/installed-apps.ts",
+      "../src/contracts/servers.ts",
+      "../src/implementation/installed-store.ts",
+      "../src/implementation/pages.ts",
+      "@effect/platform-node",
+    ],
+  },
   "desktop-sign-in-endpoints-on-the-auth-origin": {
     file: "apps/local/desktop/test/sign-in-endpoints.test.ts",
     rule: "The desktop app accepts a server's authorization-server metadata for sign-in exactly when every endpoint it sends to (authorize, token, register and, when listed, revoke) is a URL on the auth origin the server declares, whether the server's dashboard and API are on that origin or on others.",
@@ -1126,6 +1673,13 @@ export const invariants = {
       "fumadb-effect/pglite",
       "fumadb-effect/sql",
     ],
+  },
+  "repeated-cursor-stops-a-listing": {
+    file: "packages/utils/test/paging.test.ts",
+    rule: "A listing fails with PagingStalled at the first cursor it has already returned, however long the cycle, and a listing whose cursors are all different is never stopped, however long it is.",
+    whyNoSurface:
+      "The listings it guards read Executor's own storage and app catalogs, which never repeat a cursor unless they are broken, so no product request can produce one.",
+    imports: ["../src/paging.ts"],
   },
   "destination-never-a-private-address": {
     file: "packages/utils/test/url-policy.test.ts",
@@ -1524,12 +2078,93 @@ export const invariants = {
       "The listing is an input of the surface snapshot itself. The docs build writes those pages into content/ without tracking them, so a listing read from the disk alone would differ between a clean checkout and one that has built the docs, and no journey reads the snapshot.",
     imports: ["../src/implementation/surface/sites.ts"],
   },
+  "prepared-statements-send-what-hyperdrive-accepts": {
+    file: "apps/hosted/cloud/test/prepared-statement-wire.test.ts",
+    rule: "A Cloud database pool that prepares its statements names a statement only when its parameters hold at most 64 KB, sends a larger one unnamed, and never sends Close, even after a statement fails; with or without pipelined statement groups.",
+    whyNoSurface:
+      "Cloudflare Hyperdrive exists only in a deployed Cloud: it refuses Close and answers a named statement of a few megabytes with a second ParseComplete, which broke saving a large approval. A local host has no Hyperdrive, so only the messages sent can be checked.",
+    imports: [
+      "../src/implementation/sql-tracing.ts",
+      "../src/infrastructure/database.ts",
+      "../testing/recording-postgres.ts",
+    ],
+  },
+  "traced-statements-keep-their-text": {
+    file: "apps/hosted/cloud/test/sql-tracing.test.ts",
+    rule: "Where query plans are reused, SQL tracing sends a statement to Postgres with the same text in every trace; elsewhere each sampled statement carries its own trace comment.",
+    whyNoSurface:
+      "Answers are the same either way. Text that differs per trace makes the connection poolers prepare, and Postgres plan, every statement again, which only the database's CPU shows.",
+    imports: ["../src/implementation/sql-tracing.ts", "fumadb-effect/pglite"],
+  },
   "cache-prefetch-session-linearizable": {
     file: "packages/sdk/test/cache-prefetch.test.ts",
     rule: "A cache prefetch session serves matching multi-key reads and fresh non-refresh acquires from its prefetched snapshot, invalidates keys on misses, expiry or refresh, clears the snapshot on any mutating cache command, ignores snapshots from another namespace, and emits one bounded ordered hint only when observed keys differ from the prefetched set.",
     whyNoSurface:
       "Cache prefetching is an internal host optimization invisible on product surfaces when correct; stale-read invalidation and hint bounding across arbitrary command sequences can only be asserted directly on the prefetch session.",
     imports: ["../src/contracts/cache-prefetch.ts"],
+  },
+  "tool-outline-matches-each-listing": {
+    file: "packages/sdk/test/tool-outline.test.ts",
+    rule: "An outline of several targets lists, for each target, the first tools that listing the target alone returns under the same scopes and router, in the same order, and counts the rest; its tools keep their name and read-only flag, and the first described ones also their argument names in order and their required list. A target whose listing is gone or belongs to another app is reported missing and lists nothing.",
+    whyNoSurface:
+      "tools/list shows the outline as one app's tool, already shortened, so it cannot show that the batched read and each app's own listing agree for every grant; the batch exists to cost the shared Postgres less.",
+    imports: [
+      "../src/contracts/shared.ts",
+      "../src/contracts/tools.ts",
+      "../src/implementation/host-crypto.ts",
+      "../src/implementation/storage.ts",
+      "../src/implementation/tool-search.ts",
+      "fumadb-effect/pglite",
+    ],
+  },
+  "plain-credential-stays-with-its-origin": {
+    file: "packages/sdk/test/app-fetch-redirects.test.ts",
+    rule: "A credential an app holds as its plain value stays with the origin it was configured for. At another origin a redirected fetch keeps a fixed list of headers and no body; a redirect that needs the body there is returned to the app.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every status, header name and body, and an app sees only the final answer.",
+    imports: ["../src/implementation/app-network.ts"],
+  },
+  "plain-credential-stays-with-its-origin-in-addresses": {
+    file: "packages/sdk/test/app-fetch-redirects.test.ts",
+    rule: "The same holds for a credential in the query, path or userinfo of a redirect's address. The error names the address without it.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every form of an address, and an app sees only the final answer.",
+    imports: ["../src/implementation/app-network.ts"],
+  },
+  "plain-credential-stays-with-its-origin-across-chains": {
+    file: "packages/sdk/test/app-fetch-redirects.test.ts",
+    rule: "The same holds across a chain of redirects. Userinfo in a redirect is not used.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every form of an address, and an app sees only the final answer.",
+    imports: ["../src/implementation/app-network.ts"],
+  },
+  "proxied-credential-stays-with-declared-hosts": {
+    file: "packages/sdk/test/proxied-redirects.test.ts",
+    rule: "A credential the proxy placed stays with the hosts its provider declares, also in the address of a redirect, which the proxy then answers with a refusal.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every form of an address, and an app sees only the final answer.",
+    imports: ["../src/implementation/credential-handles.ts"],
+  },
+  "proxied-redirect-passes-unchanged": {
+    file: "packages/sdk/test/proxied-redirects.test.ts",
+    rule: "Any other redirect reaches the app unchanged, including one to a signed address on another host.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every form of an address, and an app sees only the final answer.",
+    imports: ["../src/implementation/credential-handles.ts"],
+  },
+  "same-origin-redirect-keeps-the-request": {
+    file: "packages/sdk/test/app-fetch-redirects.test.ts",
+    rule: "For the same app, a 307 or 308 within the origin, or to the https form of the same host, keeps the method, custom headers and body.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every status, header name and body, and an app sees only the final answer.",
+    imports: ["../src/implementation/app-network.ts"],
+  },
+  "handles-keep-platform-redirects": {
+    file: "packages/sdk/test/app-fetch-redirects.test.ts",
+    rule: "An app that holds only credential handles uses the platform's own redirects. A header that carries a handle is kept on a redirect to another origin, because the proxy checks its host on every request.",
+    whyNoSurface:
+      "A journey can redirect one request, but not cover every status, header name and body, and an app sees only the final answer.",
+    imports: ["../src/implementation/app-network.ts"],
   },
   "listing-icon-inputs-ignore-only-listing-words": {
     file: "packages/sdk/test/listing-icon-inputs.test.ts",
@@ -1601,6 +2236,13 @@ export const invariants = {
       "The full product of mode, client family, app count, and naming collisions cannot be sampled by a few journey requests, and the shipped hosts have no apps to show it with.",
     imports: ["../src/index.ts", "@executor-js/sdk/core"],
   },
+  "mcp-router-pages-end": {
+    file: "packages/mcp/test/tool-surface.test.ts",
+    rule: "A router call without an operation accepts the previous page's next object as its input or as the whole call, and following next from it through the router or search reads each of the app's tools exactly once and then ends, for every tool count and page size; any other input without an operation is refused with an error that says where next goes, and search refuses keys it does not know.",
+    whyNoSurface:
+      "The full product of tool counts, page sizes and misplaced cursors cannot be sampled by a few journey requests, and the shipped hosts have no apps to route a router call to.",
+    imports: ["../src/index.ts", "@executor-js/sdk/core"],
+  },
   "mcp-tool-surface-calls-without-session": {
     file: "packages/mcp/test/tool-surface.test.ts",
     rule: "A sessionless MCP 2026-07-28 tools/call to an optimized or per-app router operation, or to an all-tools direct tool, runs the tool with the client's own Mcp-Name header, which names the tool it called; an Mcp-Name header that named a different tool than the request body is still rejected with HeaderMismatch (-32020).",
@@ -1613,6 +2255,13 @@ export const invariants = {
     rule: "A per-app router operation or all-tools direct tool that needs approval follows the connection's approval mode exactly as the generic call tool does: automatic mode treats the client's call as the approval and completes it at once, browser mode returns approval-required with the approval link for that session and request and completes on resume once the link is answered, and native mode treats the client's call as the approval and asks the client for a tool's input through one elicitation request on the call's own stream, completing when it accepts.",
     whyNoSurface:
       "The shipped hosts have no apps whose tools need approval to route a router or direct tool call to, and journeys cannot answer a native elicitation mid-call.",
+    imports: ["../src/index.ts", "@executor-js/sdk/core"],
+  },
+  "mcp-resume-listing-fits-every-mode": {
+    file: "packages/mcp/test/tool-surface.test.ts",
+    rule: "The resume tool lists only requestId as required in the automatic, model and browser approval modes, so a client that keeps one mode's listing can resume in another. In browser mode a response sent with resume never answers the request: it stays pending until its approval link is answered, and that answer decides it. In model mode a resume without a response fails with what to pass and leaves the request waiting for one.",
+    whyNoSurface:
+      "Real clients read the listing again when they connect, and a journey's client cannot keep the listing of another approval mode.",
     imports: ["../src/index.ts", "@executor-js/sdk/core"],
   },
   "mcp-tool-surface-reads-bounded": {
@@ -1930,12 +2579,147 @@ export const invariants = {
       "A surface sees an invalid document fail to load either way; only the collected text shows whether escaping turned it into JSON that parses to something the document does not say.",
     imports: ["../src/implementation/document-text.ts"],
   },
+  "hosted-mcp-browser-origin": {
+    file: "apps/hosted/web/test/mcp-decisions.test.ts",
+    rule: "Hosted OAuth and device decisions set an origin-only referrer policy and only attribute a refusal to organization access when the server reports a membership failure.",
+    whyNoSurface:
+      "Journeys run Chromium, which preserves the Origin header even when a page disables referrers. WebKit sends a null origin for the same request. The journey cannot inspect the fetch policy.",
+    imports: ["../src/contracts/auth-client.ts"],
+  },
+  "operator-sessions-recheck-the-operator": {
+    file: "apps/hosted/server/test/operator-sessions.test.ts",
+    rule: "An operator's access is rechecked on every session lookup, and their sessions end with it.",
+    whyNoSurface:
+      "Hosted tests have no operator account. The test sends real requests to the hosts' own auth options over an in-memory database.",
+    imports: [
+      "apps/ui/contracts",
+      "../src/contracts/auth.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-sessions.ts",
+      "../src/implementation/impersonation-policy.ts",
+      "../testing/auth-host.ts",
+    ],
+  },
+  "operator-sessions-are-read-only": {
+    file: "apps/hosted/server/test/operator-sessions.test.ts",
+    rule: "An operator session only reads an account's sign-in settings, tokens and organization access.",
+    whyNoSurface:
+      "Hosted tests have no operator account. The test sends real requests to the hosts' own auth options over an in-memory database.",
+    imports: [
+      "apps/ui/contracts",
+      "../src/contracts/auth.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-sessions.ts",
+      "../src/implementation/impersonation-policy.ts",
+      "../testing/auth-host.ts",
+    ],
+  },
+  "self-host-has-no-operator-sessions": {
+    file: "apps/hosted/server/test/operator-sessions.test.ts",
+    rule: "Self-host has no operator sessions and no global admin routes.",
+    whyNoSurface:
+      "Hosted tests have no operator account. The test sends real requests to the hosts' own auth options over an in-memory database.",
+    imports: [
+      "apps/ui/contracts",
+      "../src/contracts/auth.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-sessions.ts",
+      "../src/implementation/impersonation-policy.ts",
+      "../testing/auth-host.ts",
+    ],
+  },
+  "operator-sessions-need-their-operator": {
+    file: "apps/hosted/server/test/operator-sessions.test.ts",
+    rule: "An operator session needs its operator to be readable. Other sessions do not depend on it.",
+    whyNoSurface:
+      "Hosted tests have no operator account. The test sends real requests to the hosts' own auth options over an in-memory database.",
+    imports: [
+      "apps/ui/contracts",
+      "../src/contracts/auth.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-sessions.ts",
+      "../src/implementation/impersonation-policy.ts",
+      "../testing/auth-host.ts",
+    ],
+  },
+  "cloud-approvals-need-own-session": {
+    file: "apps/hosted/cloud/test/approval-sessions.test.ts",
+    rule: "A tool approval is answered only from the person's own session.",
+    whyNoSurface:
+      "Hosted tests have no operator account. The test calls the Worker's own RPC over the hosts' auth options.",
+    imports: [
+      "@executor-js/hosted-server",
+      "../../server/testing/auth-host.ts",
+      "../src/infrastructure/mcp-browser-grant.ts",
+    ],
+  },
+  "hosted-approved-codes-need-membership": {
+    file: "apps/hosted/server/test/approved-codes.test.ts",
+    rule: "An approved authorization or device code is exchanged only for a current member of the organization.",
+    whyNoSurface: "The test reads the stored token rows, which no surface shows.",
+    imports: ["../testing/agent-sign-in.ts", "../testing/auth-host.ts"],
+  },
+  "hosted-refresh-needs-membership": {
+    file: "apps/hosted/server/test/approved-codes.test.ts",
+    rule: "A connection's token is refreshed only for a current member of the organization.",
+    whyNoSurface: "The test reads the stored token rows, which no surface shows.",
+    imports: ["../testing/agent-sign-in.ts", "../testing/auth-host.ts"],
+  },
+  "one-membership-per-person": {
+    file: "apps/hosted/self-host/test/single-membership.test.ts",
+    rule: "A person has one membership in an organization, however many invitations they accept.",
+    whyNoSurface:
+      "The test counts stored memberships and accepts invitations at the same moment, which no surface shows.",
+    imports: ["../testing/database-host.ts"],
+  },
+  "removal-ends-every-membership": {
+    file: "apps/hosted/self-host/test/single-membership.test.ts",
+    rule: "Removing a person ends every membership they hold in the organization.",
+    whyNoSurface: "The test prepares stored rows that a surface cannot create.",
+    imports: ["../testing/database-host.ts"],
+  },
+  "hosted-app-browser-origins": {
+    file: "apps/hosted/server/test/app-browser-session.test.ts",
+    rule: "After account switching, each hosted browser account has a distinct app origin under the same team wildcard. A grant can only be issued on its intended origin. Single-account and native launches keep the canonical origin.",
+    whyNoSurface:
+      "The hosted journeys observe a signed-in page. They cannot inspect the intermediate sign-in decision for an attempt started in one origin and approved after switching accounts, including the separate native grant path.",
+    imports: [
+      "@executor-js/sdk/core",
+      "apps/ui/auth/contracts",
+      "../src/contracts/app-ui.ts",
+      "../src/contracts/auth.ts",
+      "../src/contracts/executor.ts",
+      "../src/contracts/groups.ts",
+      "../src/contracts/organization.ts",
+      "../src/implementation/app-addresses.ts",
+      "../src/implementation/app-sessions.ts",
+      "../src/implementation/app-ui.ts",
+    ],
+  },
   "api-key-hash-matches-better-auth": {
     file: "apps/hosted/server/test/api-key-hash.test.ts",
     rule: "Executor hashes any API key, empty, non-ASCII or thousands of characters long, to exactly the string Better Auth's api-key plugin stores for it: the unpadded base64url SHA-256 of the key's UTF-8 bytes.",
     whyNoSurface:
       "Bearer checks and Executor's own minted keys look up rows that Better Auth's plugin wrote by this hash. A key made in the dashboard and used once proves one hash agrees; a key whose hash differs is refused as unknown, which a surface cannot tell from a revoked key, and no test can enumerate the keys people paste.",
     imports: ["../src/implementation/api-key-tokens.ts", "@better-auth/api-key"],
+  },
+  "activity-filter-choices-match-the-calls": {
+    file: "apps/hosted/server/test/tool-call-log-choices.test.ts",
+    rule: "Activity offers as filters exactly the members, apps, agents and connections with a call in the range that the viewer may see, latest first, each named as its latest call names it, though the reads step through indexes instead of reading every call.",
+    whyNoSurface:
+      "Activity shows the choices, but only many combinations of missing tools, sources, members who left, other organizations and old calls show that a step through an index skipped none.",
+    imports: [
+      "fumadb-effect/pglite",
+      "../src/implementation/tool-call-log-choices.ts",
+      "../src/implementation/tool-call-log-migration.ts",
+    ],
+  },
+  "activity-status-filter-finds-every-call": {
+    file: "apps/hosted/server/test/tool-call-log-matching.test.ts",
+    rule: "Activity filtered by a status lists every call shown with that status and no other, including approvals whose time ran out, which are stored as awaiting and shown as expired.",
+    whyNoSurface:
+      "Activity shows one filter at a time, and an approval takes a day to run out; the test runs the list's condition over every mix of stored status and expiry.",
+    imports: ["fumadb-effect/pglite", "../src/implementation/tool-call-log-matching.ts"],
   },
   "activity-list-names-only-set-filters": {
     file: "apps/hosted/server/test/tool-call-log-matching.test.ts",

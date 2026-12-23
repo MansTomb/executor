@@ -318,11 +318,18 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		command := exec.CommandContext(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null"}, input.Args...)...)
-		if !b.gitEnvironment(command, input.Environment) {
+		args, allowed := b.gitArguments(input.Args)
+		if !allowed {
+			http.Error(w, "Invalid Git command", 400)
+			return
+		}
+		environment, allowed := b.gitEnvironment(b.commandVariables(), input.Environment)
+		if !allowed {
 			http.Error(w, "Invalid Git environment", 400)
 			return
 		}
+		command := exec.CommandContext(ctx, "git", args...)
+		command.Env = environment
 		command.Stdin = bytes.NewReader(input.Input)
 		command.Stderr = io.Discard
 		output := &limitedOutput{maximum: 64 << 20}
@@ -354,11 +361,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid host request", 400)
 			return
 		}
-		command := exec.CommandContext(r.Context(), "git", "-c", "core.hooksPath=/dev/null", "http-backend")
-		if !b.gitEnvironment(command, environment) {
+		processEnvironment, allowed := b.gitEnvironment(b.backendVariables(), environment)
+		if !allowed {
 			http.Error(w, "Invalid Git environment", 400)
 			return
 		}
+		command := exec.CommandContext(r.Context(), "git", append(append([]string{}, safeConfig...), "http-backend")...)
+		command.Env = processEnvironment
 		command.Stdin = r.Body
 		command.Stderr = io.Discard
 		output, err := command.StdoutPipe()
@@ -398,7 +407,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if filepath.Dir(input.Path) != b.repositories || !regexp.MustCompile(`^[a-zA-Z0-9_-]+\.git$`).MatchString(filepath.Base(input.Path)) {
+		if !b.repository(input.Path) {
 			http.Error(w, "Invalid repository", 400)
 			return
 		}
@@ -440,18 +449,6 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
-}
-
-// Git runs with a fixed environment plus the CGI and Git variables a request names.
-func (b *bridge) gitEnvironment(command *exec.Cmd, environment map[string]string) bool {
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + b.temporary, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
-	for name, value := range environment {
-		if !strings.HasPrefix(name, "GIT_") && !strings.HasPrefix(name, "CONTENT_") && !strings.HasPrefix(name, "REQUEST_") && name != "PATH_INFO" && name != "QUERY_STRING" && name != "REMOTE_USER" && name != "SERVER_PROTOCOL" && name != "HTTP_CONTENT_ENCODING" {
-			return false
-		}
-		command.Env = append(command.Env, name+"="+value)
-	}
-	return true
 }
 
 type limitedOutput struct {
@@ -825,7 +822,7 @@ func serve(mode string) error {
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	if err := public.Shutdown(ctx); err != nil {
-		public.Close()
+		stopPublicServer(public)
 	}
 	command.Process.Signal(syscall.SIGTERM)
 	select {
@@ -835,6 +832,12 @@ func serve(mode string) error {
 		command.Process.Kill()
 		return <-stopped
 	}
+}
+
+// stopPublicServer closes the listener and every active client connection before the
+// supervised workerd begins its shutdown. This keeps host shutdown bounded by workerd's grace period even when a client left a request open.
+func stopPublicServer(public *http.Server) {
+	_ = public.Close()
 }
 
 // collectorBounds are the bounds the image gives its telemetry collector, the ones it gave Motel:
