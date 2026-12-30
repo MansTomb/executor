@@ -66,6 +66,14 @@ export const feature: Feature = {
       surfaces: ["mcp", "cli"],
     },
     {
+      id: "app-tool-inputs",
+      outcome: "works",
+      observed:
+        "When a connection gives each app its own tool, that tool names its operations' fields. For an app that takes an account on each call, it says where the account goes and lists the linked accounts.",
+      proof: "A call built only from the listed tool runs without a refused attempt first.",
+      surfaces: ["mcp"],
+    },
+    {
       id: "describe-unknown-path",
       outcome: "refuses",
       observed: "describe lists unknown paths as missing, with the closest paths.",
@@ -88,6 +96,14 @@ export const feature: Feature = {
       proof:
         "A rejected query and mutation both identify the missing field. A mutation with invalid output still warns against repeating the change.",
       surfaces: ["mcp"],
+    },
+    {
+      id: "call-failed-read",
+      outcome: "fails",
+      observed:
+        "When a query fails, the error gives the advice for a read. It does not say the call may have changed data, even when the call names only the app and tool.",
+      proof: "A failed query is not told to avoid repeating it, while a failed mutation still is.",
+      surfaces: ["local-api"],
     },
     {
       id: "call-service-refusal",

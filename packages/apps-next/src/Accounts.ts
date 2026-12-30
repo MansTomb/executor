@@ -29,6 +29,7 @@ import {
   HttpServerRequest,
 } from "effect/http";
 import * as AccountIdentity from "./internal/account-identity.ts";
+import * as CatalogStore from "./internal/catalog-store.ts";
 import { CALL_HEADER } from "./contract.ts";
 import type {
   AccountCredential,
@@ -222,6 +223,13 @@ const call = <A>(name: string, f: (host: HostCapabilities) => Promise<A>) =>
     }),
   );
 
+const unavailable = (account: string, error: ContractError) =>
+  new AccountUnavailable({
+    account,
+    message: error.message,
+    ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+  });
+
 const fromError = (ref: AccountRef, error: ContractError): AccountError => {
   const fields = {
     account: ref.name,
@@ -233,11 +241,7 @@ const fromError = (ref: AccountRef, error: ContractError): AccountError => {
     ? new NotLinked(fields)
     : error.reason === "NeedsReconnection"
       ? new NeedsReconnection(fields)
-      : new AccountUnavailable({
-          account: ref.name,
-          message: error.message,
-          ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
-        });
+      : unavailable(ref.name, error);
 };
 
 /** The user the app is acting for: the caller of the current request, if any. */
@@ -388,15 +392,7 @@ const makeAccount = (
               (result) =>
                 result.ok
                   ? Effect.succeed(result.value.renewed)
-                  : Effect.fail(
-                      new AccountUnavailable({
-                        account: ref.name,
-                        message: result.error.message,
-                        ...(result.error.retryAfterMs === undefined
-                          ? {}
-                          : { retryAfterMs: result.error.retryAfterMs }),
-                      }),
-                    ),
+                  : Effect.fail(unavailable(ref.name, result.error)),
             ),
           );
     const offHost = (url: URL) =>
@@ -486,6 +482,23 @@ const makeAccount = (
           ),
       Effect.asVoid(credential),
     );
+    AccountIdentity.signsWith(
+      http,
+      Effect.flatMap(credential, ({ method, token, fields }) =>
+        CatalogStore.revisionOf(
+          JSON.stringify([
+            ref.name,
+            ref.owner,
+            id ?? null,
+            method,
+            Redacted.value(token),
+            Object.entries(fields)
+              .map(([field, value]) => [field, Redacted.value(value)] as const)
+              .sort(([a], [b]) => (a < b ? -1 : 1)),
+          ]),
+        ),
+      ),
+    );
     return {
       name: ref.name,
       id,
@@ -556,12 +569,7 @@ const userAccount = (name: string): UserAccount => {
                   ),
                 ),
               )
-            : Effect.fail(
-                new AccountUnavailable({
-                  account: name,
-                  message: result.error.message,
-                }),
-              ),
+            : Effect.fail(unavailable(name, result.error)),
       ),
     ),
   };
@@ -588,7 +596,7 @@ const listed = (
             ),
             (accounts) => ({ accounts, url: result.value.url }),
           )
-        : Effect.fail(new AccountUnavailable({ account: name, message: result.error.message })),
+        : Effect.fail(unavailable(name, result.error)),
   );
 
 /** A member account the current caller has not linked, with Executor's link for linking it. */
@@ -673,7 +681,7 @@ const manyUserAccount = (name: string): ManyUserAccount => {
                     ),
                 ),
               )
-            : Effect.fail(new AccountUnavailable({ account: name, message: result.error.message })),
+            : Effect.fail(unavailable(name, result.error)),
       ),
     ),
     pick: (id) =>

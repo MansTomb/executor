@@ -59,6 +59,7 @@ const fakeBackend = (loads: Array<string>, gate: Deferred.Deferred<void>): McpBa
     authorizeElicitation: () => Effect.void,
     listApps: () => Effect.succeed([app]),
     listAccounts: () => Effect.succeed({}),
+    indexTools: () => unused,
     listTools: () => unused,
     searchableTools: () => unused,
     searchTools: () => unused,

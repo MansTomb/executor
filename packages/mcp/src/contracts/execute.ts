@@ -36,13 +36,30 @@ export class ExecutionRejected extends Schema.TaggedError<ExecutionRejected>()(
 export const AppAccountRequired = UserFacingError.define({
   tag: "AppAccountRequired",
   status: 409,
+  fields: { app: Schema.String, requirements: Schema.Array(Schema.String) },
+  presentation: ({ app, requirements }) => ({
+    title: "Link an account to continue",
+    description:
+      "This app needs an account, and none that this connection can use is linked to it for you.",
+    recovery: {
+      action: "Connect or link an account on the app's Accounts page, then try again.",
+      instructions: `Start a connection for app ${app} and its account requirement ${requirements.map((name) => `“${name}”`).join(" or ")} with the Executor app's appAccounts.userConnect tool, and give the user the url it returns. They can also link an account they already have on the app's Accounts page. Never substitute another identity. Then use the app in a new request.`,
+    },
+  }),
+});
+
+export const AppAccountsChanged = UserFacingError.define({
+  tag: "AppAccountsChanged",
+  status: 409,
   fields: { app: Schema.String },
-  title: "Link an account to continue",
-  description: "This app needs an account, and none is linked to it for you.",
+  title: "The app's accounts changed",
+  description:
+    "This call did not run: the accounts it would use, or may use, changed since this program first called the app.",
   recovery: {
-    action: "Open the app's Accounts page and connect or link an account, then run execute again.",
+    action:
+      "Ask the user before writing with the accounts linked now. Do what is left in a new execute or call. Do not run the whole program again, and do not repeat calls marked success.",
     instructions:
-      "Tell the user this app needs an account before its tools can be used. They can connect an account, or link one they already have, on the app's Accounts page. Never substitute another identity automatically. This execution cannot call the app's tools.",
+      "While this program ran or waited, the accounts linked to this app or the ones this connection may use changed. A program keeps the accounts it first called an app with, so this call did not run. Earlier calls did, and some may have written: do not run the whole program again. Do what is left in a new execute or call, which uses the accounts linked now, and do not repeat calls marked success. What this program read from the app came from the earlier accounts, so ask the user before writing it to the new ones.",
   },
 });
 
@@ -81,6 +98,45 @@ export const ApprovalTooLarge = UserFacingError.define({
   }),
 });
 export type ApprovalTooLarge = typeof ApprovalTooLarge.Type;
+
+export const ToolResultTooLarge = UserFacingError.define({
+  tag: "ToolResultTooLarge",
+  status: 413,
+  fields: { megabytes: Schema.Int, alone: Schema.Boolean },
+  recorded: ({ alone }) => (alone ? "Tool result too large" : "No room for a tool result"),
+  presentation: ({ megabytes, alone }) => ({
+    title: "Tool result too large",
+    description: alone
+      ? `The tool finished, but its result is ${megabytes} MB, more than an Executor chat session can hold, so it was not returned. Any change the tool made has happened.`
+      : `The tool finished, but its result is ${megabytes} MB and other calls in this chat session are holding large results, so there was no room to return it. Any change the tool made has happened.`,
+    recovery: {
+      action: alone
+        ? "Ask for less, such as one page, fewer fields or a smaller file."
+        : "Run calls with large results one at a time, or ask for less.",
+      instructions: alone
+        ? "Do not repeat the same call: it will be refused again. Narrow it with the tool's own filters, paging or field options, or fetch a link to the file instead of its contents. If the tool changes something, check current state with a read before calling it again."
+        : "If the tool only reads, repeat it once the other calls with large results have finished, one at a time. If it changes something, check current state with a read before calling it again. Narrow the call with the tool's own filters or paging if it is refused again.",
+    },
+  }),
+});
+export type ToolResultTooLarge = typeof ToolResultTooLarge.Type;
+
+export const ToolNotRunYet = UserFacingError.define({
+  tag: "ToolNotRunYet",
+  status: 503,
+  fields: { megabytes: Schema.Int, seconds: Schema.Int },
+  recorded: () => "Tool not run: no turn for a large result",
+  presentation: ({ megabytes, seconds }) => ({
+    title: "Tool did not run yet",
+    description: `The tool did not run, so nothing changed. Its results are large, and this chat session was already handling ${megabytes} MB of large results for ${seconds} seconds.`,
+    recovery: {
+      action: "Run it again in a few seconds, with fewer large calls at the same time.",
+      instructions:
+        "It is safe to run the same call again: it never started. Wait for the other calls with large results to finish first, run them a few at a time, and ask for less, such as one page or fewer fields, where the tool allows it.",
+    },
+  }),
+});
+export type ToolNotRunYet = typeof ToolNotRunYet.Type;
 
 export const ApprovalUnavailable = UserFacingError.define({
   tag: "ApprovalUnavailable",
@@ -322,6 +378,7 @@ export const ResumeTool = McpTool.make("resume", {
 
 export const SearchLimits = Schema.Struct({
   defaultItems: Schema.Int.check(Schema.isGreaterThan(0)),
+  accountNotices: Schema.Int.check(Schema.isGreaterThan(0)),
   descriptionChars: Schema.Int.check(Schema.isGreaterThan(0)),
   inputChars: Schema.Int.check(Schema.isGreaterThan(0)),
   describePaths: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -329,6 +386,7 @@ export const SearchLimits = Schema.Struct({
 export type SearchLimits = typeof SearchLimits.Type;
 export const defaultSearchLimits = SearchLimits.make({
   defaultItems: 5,
+  accountNotices: 3,
   descriptionChars: 200,
   inputChars: 600,
   describePaths: 20,
@@ -433,7 +491,25 @@ export const McpLimits = Schema.Struct({
   maxToolCalls: Schema.Int.check(Schema.isGreaterThan(0)),
   maxOutputBytes: Schema.Int.check(Schema.isGreaterThan(0)),
 });
-export type McpLimits = typeof McpLimits.Type;
+export interface ResultLimits {
+  readonly singleBytes: number;
+  readonly memoryBytes: number;
+  readonly copiesWhileAnswering: number;
+  readonly turns?: {
+    readonly runningBytes: number;
+    readonly copiesWhileArriving: number;
+    readonly answeringBytes: number;
+    readonly waitMillis: number;
+    readonly firstMillis: number;
+    readonly guessMillis: number;
+    readonly longestMillis: number;
+    readonly restMillisPerMegabyte: number;
+  };
+}
+export type McpLimits = typeof McpLimits.Type & {
+  readonly results?: ResultLimits;
+  readonly keepsAlive?: boolean;
+};
 export const defaultMcpLimits: McpLimits = {
   timeoutMs: 5 * 60_000,
   maxToolCalls: 100,
@@ -463,6 +539,10 @@ export const NativeExecuteTool = McpTool.make("execute", {
   .annotate(McpTool.Meta, ExecutionResultMeta)
   .annotate(McpServer.ResultContent, executionResultContent);
 
+export const DescribeToolResult = Schema.Struct({
+  ...DescribeResult.fields,
+  unavailableApps: Schema.optionalKey(Schema.Array(UnavailableApp)),
+});
 export const SearchToolResult = Schema.Struct({
   ...SearchResult.fields,
   unavailableApps: Schema.Array(UnavailableApp),
@@ -481,7 +561,7 @@ export const DescribeTool = McpTool.make("describe", {
   description:
     "Read descriptions and TypeScript signatures at exact paths from search. Results are bounded to 2,000 Unicode characters across description and signature fields. Follow next as the whole input and append each path's description and signature chunks until next is null. Unknown paths are listed in missing with the closest paths.",
   parameters: DescribeInput,
-  success: DescribeResult,
+  success: DescribeToolResult,
   failure: CatalogUnavailable,
 })
   .annotate(McpTool.Readonly, true)

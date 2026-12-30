@@ -1,4 +1,5 @@
 import { WorkflowHost, type WorkflowRuntime } from "./workflow-runtime.ts";
+import type { PinnedWorkflowRun, WorkflowRunId } from "./workflows.ts";
 import { WebhookSourceHost, type WebhookSourceDispatcher } from "./webhooks.ts";
 /** The shared Executor interface and remote client options; projected from ExecutorApi. */
 import {
@@ -16,6 +17,7 @@ import type { ExecutorApi } from "./http.ts";
 import type { LegacyVersionEndpoints } from "./apps.ts";
 import { StorageHost, type Credentials } from "./storage.ts";
 import { PrefetchHost } from "./tools.ts";
+import { AppListHost } from "./apps.ts";
 import type { ExecutorDatabase } from "../implementation/storage.ts";
 import type { AppRuntime } from "../implementation/runtime.ts";
 import type { OAuthOptions } from "./oauth.ts";
@@ -51,6 +53,7 @@ import type {
   ApprovalRequestId,
   JsonObject,
   OwnerId,
+  ProviderId,
   StorageError,
   VersionId,
 } from "./shared.ts";
@@ -87,6 +90,8 @@ export interface AppAccountUse {
 export interface AccountLinkRecord {
   readonly requirement: string;
   readonly account: AccountId;
+  /** The provider the account was connected to, which may not be the one the app requires now. */
+  readonly provider: ProviderId;
 }
 
 /** The connection being completed, with what the product needs to recheck without reading SDK tables. */
@@ -476,7 +481,12 @@ export type Executor = Omit<
      * Host-only: rank the tools of listings `searchable` returned with BM25. Hosts narrow each
      * target's scopes to the tools the caller may discover; the SDK never widens them.
      */
-    readonly search: (input: ToolSearchInput) => Effect.Effect<ToolSearchPage, StorageError>;
+    readonly search: (
+      input: ToolSearchInput & {
+        /** The caller reads no output schemas, about half of a page's size, so they may be left out. */
+        readonly omitOutput?: boolean | undefined;
+      },
+    ) => Effect.Effect<ToolSearchPage, StorageError>;
   };
   readonly apps: Omit<FlatExecutor["apps"], (typeof LegacyVersionEndpoints)[number] | "get"> & {
     /** One app as today's path reads it, which never names an app host's deployment. */
@@ -485,6 +495,19 @@ export type Executor = Omit<
     ) => Effect.Effect<PlainApp, Effect.Error<ReturnType<FlatExecutor["apps"]["get"]>>>;
     readonly workflows: FlatExecutor["appWorkflows"];
     readonly workflowRuns: FlatExecutor["appWorkflowRuns"];
+    /**
+     * Host-only: `workflowRuns.pinned` for a page of one app's runs, in the order given, reading
+     * them together. Fails as `pinned` would for any one of them, so a page is never authorized
+     * in part.
+     */
+    readonly pinnedWorkflowRuns: (input: {
+      readonly owner?: OwnerId | undefined;
+      readonly app: AppId;
+      readonly runs: ReadonlyArray<WorkflowRunId>;
+    }) => Effect.Effect<
+      ReadonlyArray<PinnedWorkflowRun>,
+      Effect.Error<ReturnType<FlatExecutor["appWorkflowRuns"]["pinned"]>>
+    >;
     /**
      * Host-only: `copy` under an app ID the host reserved, such as one a storage migration
      * planned for a copy and parked state under. `save` saves the source without deploying it,
@@ -577,6 +600,7 @@ export type Executor = Omit<
   readonly [RepositoryHost]: RepositoryHost;
   readonly [StorageHost]: StorageHost;
   readonly [PrefetchHost]: PrefetchHost;
+  readonly [AppListHost]: AppListHost;
   /** Host-only: data step 14's backfill of listings published without their app's icon. */
   readonly [PublicListingIconsHost]: import("./registry.ts").PublicListingIcons;
   readonly scheduler: import("./scheduler.ts").ScheduleDispatcher;
@@ -604,6 +628,7 @@ export type PromiseExecutor = Promisify<
     | typeof RepositoryHost
     | typeof StorageHost
     | typeof PrefetchHost
+    | typeof AppListHost
     | typeof PublicListingIconsHost
     | "scheduler"
     | "events"
@@ -617,7 +642,13 @@ export type PromiseExecutor = Promisify<
     readonly publications: Omit<Executor["publications"], "publishChecked">;
     readonly apps: Omit<
       Executor["apps"],
-      "copyAs" | "build" | "deployReplacing" | "deployChecked" | "removeChecked" | "copyChecked"
+      | "copyAs"
+      | "build"
+      | "deployReplacing"
+      | "deployChecked"
+      | "removeChecked"
+      | "copyChecked"
+      | "pinnedWorkflowRuns"
     >;
   }
 >;

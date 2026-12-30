@@ -12,6 +12,7 @@ import {
 } from "@executor-js/sdk/core";
 import type { SessionAuthentication } from "./contracts/auth.ts";
 import { GroupDatabase } from "./contracts/groups.ts";
+import { organizationPresent } from "./implementation/organization-removals.ts";
 import { OrganizationForbidden, OrganizationId } from "./contracts/organization.ts";
 import {
   ownedAccountIds,
@@ -254,8 +255,9 @@ export const hostedAppsHostAccountRules = (sql: SqlClient.SqlClient) => {
   const appPage = (dashboardOrigin: string) => (app: string) =>
     sql<{
       readonly slug: string;
-    }>`select o.slug from executor_apps a join organization o on a.owner = 'organization:' || o.id
-      where a.id = ${app}`.pipe(
+    }>`select o.slug from executor_apps a join organization o on o.id = substr(a.owner, 14)
+      where a.id = ${app} and starts_with(a.owner, 'organization:')
+      and ${organizationPresent(sql, sql`o.id`)}`.pipe(
       Effect.mapError(() => new StorageError()),
       Effect.flatMap((rows) =>
         rows[0] === undefined
@@ -282,7 +284,8 @@ export const hostedAppsHostAccountRules = (sql: SqlClient.SqlClient) => {
       ? Effect.succeed(new Set<string>())
       : sql<{ readonly userId: string }>`select "userId" from member
           where "organizationId" = ${owner.slice(organizationPrefix.length)}
-          and "userId" in ${sql.in(users)}`.pipe(
+          and "userId" in ${sql.in(users)}
+          and ${organizationPresent(sql, sql`member."organizationId"`)}`.pipe(
           Effect.map((rows) => new Set(rows.map((row) => row.userId))),
           Effect.mapError(() => new StorageError()),
         );

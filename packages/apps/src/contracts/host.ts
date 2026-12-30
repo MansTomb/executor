@@ -114,6 +114,7 @@ import {
   McpError,
   SkillLoadFailed,
   SkillSources,
+  type CallerSession,
   type InvocationDeadline,
   ResolvedAccount,
   ResolvedAccounts,
@@ -136,6 +137,7 @@ export {
   ResolvedAccountSlots,
   TrustedToolApproval,
   InvocationDeadline,
+  CallerSession,
   HostedTool,
   HostedToolSummary,
   HostRouterError,
@@ -214,6 +216,12 @@ export interface HostContext {
   ) => Effect.Effect<void, unknown>;
   /** Trusted host deadline; never accepted in public operation JSON. */
   readonly deadline?: typeof InvocationDeadline.Type;
+  /**
+   * The client session that made the invocation, as the host names it; see `CallerSession`. Never
+   * accepted in public operation JSON. Without it the bundle keeps no per-caller state between
+   * invocations.
+   */
+  readonly callerSession?: typeof CallerSession.Type;
   /** Host-owned cache storage and refresh lifetime, separate from app database transactions. */
   readonly cache?: import("./cache.ts").HostCache;
   /** Packaged app text files supplied by the build bridge. Direct hosts may omit them for an empty package. */

@@ -95,8 +95,8 @@ import { cloudProduct } from "./infrastructure/product.ts";
 import { cloudAuthDatabase } from "./infrastructure/auth-database.ts";
 import { EventCleanup, sqlCancellation } from "./infrastructure/event-cleanup.ts";
 import {
-  cloudObservability,
   cloudTelemetry,
+  sampledCloudObservability,
   telemetryBindings,
 } from "./infrastructure/telemetry.ts";
 import { cloudEmail } from "./infrastructure/email.ts";
@@ -570,6 +570,7 @@ export const apiRuntime = Effect.suspend(() =>
       HttpRouter.add("POST", "/api/internal/app-domains/resume", appDomains.control("resume")),
       HttpRouter.add("POST", "/api/internal/app-domains/drain", appDomains.control("drain")),
       jobs.route((job) => backgroundJobs[job]),
+      jobs.scheduledRunRoute((work) => schedules.run(work).pipe(Effect.provide(executor))),
       authoringRoutes,
       ...(["login", "login/sso", "create"] as const).map((page) =>
         HttpRouter.add(
@@ -820,7 +821,7 @@ export default Api.make(
         workerBuild("api", { appsPlatform: yield* frontsBuildAppsPlatform.pipe(Effect.orDie) }),
       )),
       ...pinnedName,
-      ...(yield* cloudObservability),
+      ...(yield* sampledCloudObservability),
       env: {
         ...(yield* telemetryBindings("Api")),
         ...(yield* identityBindings("Api")),

@@ -101,6 +101,7 @@ import {
   type Doorbell,
 } from "./account-events.ts";
 import { pagesRoutes, type PagesLinks } from "./pages.ts";
+import { relistTurnLimits } from "./relist-turns.ts";
 import { makeAgentAccounts, type AgentAccounts } from "./agent-accounts.ts";
 import { makeCheckSaved } from "./check-saved.ts";
 import type { PagesAccess } from "../contracts/pages-access.ts";
@@ -572,6 +573,7 @@ export const withAppsHost = (options: AppsHostOptions) => (executor: Executor) =
       hostLimits: options.hostLimits,
       background: options.background,
       backgroundOutlivesRequests: options.backgroundOutlivesRequests,
+      relistTurns: perProcess ? relistTurnLimits : undefined,
       storeGraceMs: options.storeGraceMs,
       accountsUrl: options.accounts?.accountsUrl,
       memberListLimits: options.memberListLimits,
@@ -887,17 +889,23 @@ export const withAppsHost = (options: AppsHostOptions) => (executor: Executor) =
     const deploy: Executor["apps"]["deploy"] = (input) =>
       input.app === undefined
         ? unversionedDeploy(input)
-        : executor.apps
-            .deployChecked(
-              { ...input, app: input.app },
-              (app, files): Effect.Effect<void, Unversioned | VersionBuildFailed> =>
-                app.activeVersion === null
-                  ? Effect.fail(new Unversioned())
-                  : isNewFormat(files)
-                    ? Effect.fail(refusal(app, formatChange.toNew))
-                    : Effect.void,
-            )
-            .pipe(Effect.catchTag("Unversioned", () => unversionedDeploy(input)));
+        : Effect.flatMap(executor.apps.get({ app: input.app, owner: input.owner }), (current) =>
+            current.activeVersion === null
+              ? unversionedDeploy(input)
+              : deployVersioned({ ...input, app: current.id }),
+          );
+    const deployVersioned = (input: Parameters<Executor["apps"]["deployChecked"]>[0]) =>
+      executor.apps
+        .deployChecked(
+          input,
+          (app, files): Effect.Effect<void, Unversioned | VersionBuildFailed> =>
+            app.activeVersion === null
+              ? Effect.fail(new Unversioned())
+              : isNewFormat(files)
+                ? Effect.fail(refusal(app, formatChange.toNew))
+                : Effect.void,
+        )
+        .pipe(Effect.catchTag("Unversioned", () => unversionedDeploy(input)));
     const previewOf = (build: string) =>
       Effect.gen(function* () {
         const stored = yield* (yield* host).preview(build);
@@ -999,13 +1007,7 @@ export const withAppsHost = (options: AppsHostOptions) => (executor: Executor) =
                 }),
                 endMemberLinks: (input) =>
                   endMemberLinks(options.sql, accounts.options.doorbell, input),
-                settingsChanged: (app) =>
-                  Effect.gen(function* () {
-                    yield* Effect.flatMap(host, (running) => running.restart(app));
-                    yield* options.sql`update apps_host_deployments set refreshed_at = null, listed_at = null
-                where app = ${app} and status = 'active'`;
-                    yield* plane.freshen(app);
-                  }),
+                settingsChanged: plane.settingsChanged,
                 host,
                 access,
                 background: accounts.options.doorbell.background,

@@ -6,9 +6,9 @@ import {
   grantRefusal,
   restrictMcpBackend,
   requestedMcpAddress,
+  targetsAccount,
   namedToolMode,
   grantToolMode,
-  targetedLinks,
   unrecordedRefusal,
   untargetedLinkRefusal,
   type ApprovalMode,
@@ -115,10 +115,15 @@ export const localMcpBackend = <G extends Error>(
   const accounts = (version: Effect.Success<ReturnType<typeof appVersion>>) =>
     Effect.gen(function* () {
       const authority = grantAuthorization((yield* current).policy);
-      const { appLinks, userLinks: linked } = yield* versionRequirementAccounts(
+      const {
+        appLinks,
+        userLinks: linked,
+        permittedUserLinks,
+      } = yield* versionRequirementAccounts(
         sql,
         executor,
         version,
+        targetsAccount(authority, version.app.id),
       );
       const refusal = untargetedLinkRefusal(authority, version.app.id, linked);
       if (refusal !== undefined) return yield* new GrantForbidden({ refusal });
@@ -126,7 +131,7 @@ export const localMcpBackend = <G extends Error>(
         app: version.app.id,
         version: version.version,
         appLinks,
-        userLinks: targetedLinks(authority, version.app.id, linked),
+        userLinks: permittedUserLinks,
       });
     });
   const resolved = <I extends { readonly app: AppId; readonly version?: VersionId | undefined }>(

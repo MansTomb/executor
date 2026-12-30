@@ -18,7 +18,9 @@
     "./schema-definitions": "./src/schema-definitions.ts",
     "./server-identity": "./src/server-identity.ts",
     "./url": "./src/url.ts",
-    "./paging": "./src/paging.ts"
+    "./redirect-target": "./src/redirect-target.ts",
+    "./paging": "./src/paging.ts",
+    "./within": "./src/within.ts"
   },
   "dependencies": {
     "@effect/platform-node": "4.2.1",

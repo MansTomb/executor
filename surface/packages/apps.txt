@@ -2103,6 +2103,8 @@ apps  ObjectSchema.fields: F
 apps  ObjectValue  type
 apps  ObjectValue  type: {} & {}
 apps  ObjectValue type parameters: <F extends Fields>
+apps  OneOfReading  declared in packages/apps/src/implementation/schema.ts, not exported
+apps  OneOfReading  type: "exact" | "overlapping"
 apps  OpenapiAccount  declared in packages/apps/src/contracts/openapi.ts, not exported
 apps  OpenapiAccount  type: (typeof OpenapiAccount)["Type"]
 apps  OpenapiAccount  value: Struct<{1}>
@@ -3561,6 +3563,8 @@ apps/contracts  CalendarSchedule  const
 apps/contracts  CalendarSchedule  value: Struct<{1}>
 apps/contracts  CalendarSchedule  value{1}.expression: NonEmptyString
 apps/contracts  CalendarSchedule  value{1}.timezone: NonEmptyString
+apps/contracts  CallerSession  const
+apps/contracts  CallerSession  value: String
 apps/contracts  CredentialHost  const
 apps/contracts  CredentialHost  value: Union<readonly [String, String]>
 apps/contracts  DatabaseFieldReserved  class
@@ -3852,6 +3856,7 @@ apps/contracts  HostContext  interface
 apps/contracts  HostContext.accounts: Redacted<HostAccounts>
 apps/contracts  HostContext.approval?: TrustedToolApproval | undefined
 apps/contracts  HostContext.cache?: HostCache | undefined
+apps/contracts  HostContext.callerSession?: string | undefined
 apps/contracts  HostContext.deadline?: number | undefined
 apps/contracts  HostContext.elicitation?: ElicitationHandler | undefined
 apps/contracts  HostContext.files?: ReadonlyArray<SkillFile> | undefined
@@ -3890,6 +3895,7 @@ apps/contracts  HostInvocation  type: (typeof HostInvocation)["Type"]
 apps/contracts  HostInvocation  value: Struct<{1}>
 apps/contracts  HostInvocation  value{1}.accounts: typeof ResolvedAccounts
 apps/contracts  HostInvocation  value{1}.approval: optionalKey<typeof TrustedToolApproval>
+apps/contracts  HostInvocation  value{1}.callerSession: optionalKey<String>
 apps/contracts  HostInvocation  value{1}.command: typeof HostRequest
 apps/contracts  HostInvocation  value{1}.deadline: optionalKey<Finite>
 apps/contracts  HostInvocation  value{1}.replay: optionalKey<typeof WorkflowReplay>
@@ -4846,7 +4852,7 @@ apps/effect  ToolAnnotations  value{1}.readOnlyHint: optionalKey<Boolean>
 apps/effect  ToolAnnotations  value{1}.title: optionalKey<String>
 apps/effect  ValidationError  class: same as apps  ValidationError
 apps/effect  compileJsonSchemaDecoder  const
-apps/effect  compileJsonSchemaDecoder  signature: (document: typeof openapiBinaryResultSchema) => Effect<Codec<Json, Json, never, never> & {1}, ValidationError, never>
+apps/effect  compileJsonSchemaDecoder  signature: (document: typeof openapiBinaryResultSchema, reading?: OneOfReading) => Effect<Codec<Json, Json, never, never> & {1}, ValidationError, never>
 apps/effect  compileJsonSchemaDecoder{1}.[ImportedJsonSchema]: typeof openapiBinaryResultSchema
 apps/effect  createAppHandler  const
 apps/effect  createAppHandler  signature: (app: unknown) => AppHandler

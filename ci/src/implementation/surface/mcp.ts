@@ -25,6 +25,7 @@ const backend: McpBackend<Error> = {
   authorizeElicitation: () => unreachable("authorizeElicitation"),
   listApps: () => unreachable("listApps"),
   listAccounts: () => unreachable("listAccounts"),
+  indexTools: () => unreachable("indexTools"),
   listTools: () => unreachable("listTools"),
   searchableTools: () => unreachable("searchableTools"),
   searchTools: () => unreachable("searchTools"),

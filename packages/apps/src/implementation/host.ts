@@ -28,6 +28,7 @@ import {
   DeclaredRequirements,
   type DeclaredAccountSlots,
   InvocationDeadline,
+  CallerSession as CallerSessionName,
   ToolResultObservation,
   AfterReply,
   HostAccountsInvalid,
@@ -86,7 +87,7 @@ import type { AppEvent, EmittedEvent } from "../contracts/events.ts";
 import { authorSql, hasMigrations, migrate, noDatabase, type StepReplay } from "./sql.ts";
 import { isApp, toEffectApp } from "./app.ts";
 import { authorCache, unavailableCache } from "./cache.ts";
-import { AccountGenerations } from "./mcp-session.ts";
+import { AccountGenerations, CallerSession } from "./mcp-session.ts";
 import type { HostCache } from "../contracts/cache.ts";
 import {
   accountSecrets,
@@ -420,11 +421,13 @@ const userAccountIds = (bound: { readonly user?: { readonly accounts: BoundSlots
   );
 
 /**
- * The lifetime of an invocation's `ctx.fetch`: the invocation, then every app cache refresh it
- * handed to the host's background runner. Those refreshes outlive the reply, and loaders such as
- * remote skill and tool catalogs fetch with the author's `ctx.fetch`. The host ends them by draining
- * or cancelling its cache session. The signal aborts once the invocation has ended, by `signal` or
- * by its scope closing, and no refresh it started is still running.
+ * The lifetime of an invocation's `ctx.fetch` and `ctx.cache`: the invocation, then every task it
+ * handed to the host's background runner, an app cache refresh or work done after the reply (see
+ * `AfterReply`). Those tasks outlive the reply: loaders such as remote skill and tool catalogs
+ * fetch with the author's `ctx.fetch`, and the MCP helper keeps a session in the app's cache once
+ * its call has answered. The host ends them by draining or cancelling its cache session. The signal
+ * aborts once the invocation has ended, by `signal` or by its scope closing, and no task it handed
+ * off is still running.
  */
 const fetchLifetime = (signal: AbortSignal, background: HostCache["background"]) =>
   Effect.acquireRelease(
@@ -555,6 +558,11 @@ function dispatch(
               () => Schema.decodeUnknownEffect(InvocationDeadline)(context.deadline),
               new HostInputInvalid(),
             );
+      if (context.callerSession !== undefined)
+        yield* safe(
+          () => Schema.decodeUnknownEffect(CallerSessionName)(context.callerSession),
+          new HostInputInvalid(),
+        );
       const withinDeadline = <A, E>(work: Effect.Effect<A, E>) =>
         Effect.gen(function* () {
           if (deadline === undefined) return yield* work;
@@ -666,7 +674,7 @@ function dispatch(
             background: fetching.background,
           },
           Redacted.value(context.accounts),
-          invocationSignal,
+          fetching.signal,
           telemetry.context,
           deadline,
         ),
@@ -986,7 +994,12 @@ function dispatch(
                 },
                 input,
               )
-              .pipe(Effect.provideService(AfterReply, context.cache?.background));
+              .pipe(
+                Effect.provideService(
+                  AfterReply,
+                  context.cache === undefined ? undefined : fetching.background,
+                ),
+              );
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -1049,7 +1062,10 @@ function dispatch(
           value.isError === true,
       );
     }),
-  ).pipe(Effect.provideService(AccountGenerations, accountGenerations(context.accounts)));
+  ).pipe(
+    Effect.provideService(AccountGenerations, accountGenerations(context.accounts)),
+    Effect.provideService(CallerSession, context.callerSession),
+  );
 }
 
 /**

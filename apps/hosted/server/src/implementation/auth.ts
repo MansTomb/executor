@@ -1,4 +1,5 @@
 import { deviceAccounts } from "./device-accounts.ts";
+import { sessionDeletion } from "./session-deletion.ts";
 import type { ImpersonationPolicy } from "./impersonation-policy.ts";
 import { endImpersonations, guardImpersonation } from "./impersonation.ts";
 import { apiKeys, apiKeyManagement } from "./api-keys.ts";
@@ -14,6 +15,7 @@ import { RequireOrganization } from "../contracts/organization.ts";
 import { explicitOrganizationAuth } from "./organization-auth.ts";
 import { mcpOAuthPlugins, type GrantObservers } from "./mcp-oauth.ts";
 import type { ResourceOrigins } from "@executor-js/mcp-auth";
+import { refuseUntrustedRedirects } from "./auth-redirects.ts";
 import type { BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { viewerChangedHeader, viewerHeader } from "@executor-js/dashboard-start/document-api";
@@ -65,6 +67,7 @@ export const authSettings = Config.all({
 // external: Better Auth runs this hook before plugins, including OAuth consent grant creation.
 const beforeAuth = (impersonation: ImpersonationPolicy) =>
   createAuthMiddleware(async (ctx) => {
+    refuseUntrustedRedirects(ctx);
     await guardImpersonation(ctx, impersonation);
     const viewer = ctx.request?.headers.get(viewerHeader);
     if (viewer !== null && viewer !== undefined) {
@@ -100,6 +103,7 @@ export const authOptions = (
     account: { encryptOAuthTokens: true },
     onAPIError: { errorURL: `${settings.url}/login` },
     plugins: [
+      sessionDeletion,
       admin(),
       endImpersonations,
       explicitOrganizationAuth,
